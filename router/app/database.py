@@ -503,3 +503,199 @@ def get_routing_activity(limit=100):
                 (limit,),
             )
             return cur.fetchall()
+
+
+# ============================================================
+# Conversation and message storage
+# ============================================================
+
+import uuid
+from psycopg.types.json import Jsonb
+
+
+def create_conversation(title="New chat"):
+    conversation_id = uuid.uuid4()
+
+    with get_connection() as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                """
+                INSERT INTO conversations (id, title)
+                VALUES (%s, %s)
+                RETURNING *
+                """,
+                (conversation_id, title[:200]),
+            )
+            return cur.fetchone()
+
+
+def list_conversations(limit=100):
+    limit = max(1, min(int(limit), 500))
+
+    with get_connection() as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                """
+                SELECT
+                    c.id,
+                    c.title,
+                    c.created_at,
+                    c.updated_at,
+                    c.last_message_at,
+                    COUNT(m.id) AS message_count
+                FROM conversations c
+                LEFT JOIN messages m ON m.conversation_id = c.id
+                GROUP BY c.id
+                ORDER BY c.last_message_at DESC
+                LIMIT %s
+                """,
+                (limit,),
+            )
+            return cur.fetchall()
+
+
+def get_conversation(conversation_id):
+    conversation_id = uuid.UUID(str(conversation_id))
+
+    with get_connection() as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                """
+                SELECT *
+                FROM conversations
+                WHERE id = %s
+                """,
+                (conversation_id,),
+            )
+            return cur.fetchone()
+
+
+def get_conversation_messages(conversation_id, limit=500):
+    conversation_id = uuid.UUID(str(conversation_id))
+    limit = max(1, min(int(limit), 2000))
+
+    with get_connection() as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                """
+                SELECT
+                    id,
+                    conversation_id,
+                    role,
+                    content,
+                    model,
+                    request_id,
+                    metadata,
+                    status,
+                    created_at
+                FROM messages
+                WHERE conversation_id = %s
+                ORDER BY created_at ASC, id ASC
+                LIMIT %s
+                """,
+                (conversation_id, limit),
+            )
+            return cur.fetchall()
+
+
+def save_message(
+    conversation_id,
+    role,
+    content,
+    model=None,
+    request_id=None,
+    metadata=None,
+    status="completed",
+):
+    conversation_id = uuid.UUID(str(conversation_id))
+
+    allowed_roles = {"system", "user", "assistant", "tool"}
+    if role not in allowed_roles:
+        raise ValueError(f"Unsupported message role: {role}")
+
+    message_id = uuid.uuid4()
+
+    if request_id:
+        request_id = uuid.UUID(str(request_id))
+
+    with get_connection() as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                """
+                INSERT INTO messages (
+                    id,
+                    conversation_id,
+                    role,
+                    content,
+                    model,
+                    request_id,
+                    metadata,
+                    status
+                )
+                VALUES (%s, %s, %s, %s, %s, %s, %s, %s)
+                RETURNING *
+                """,
+                (
+                    message_id,
+                    conversation_id,
+                    role,
+                    content or "",
+                    model,
+                    request_id,
+                    Jsonb(metadata or {}),
+                    status,
+                ),
+            )
+
+            message = cur.fetchone()
+
+            cur.execute(
+                """
+                UPDATE conversations
+                SET
+                    updated_at = NOW(),
+                    last_message_at = NOW()
+                WHERE id = %s
+                """,
+                (conversation_id,),
+            )
+
+            return message
+
+
+def rename_conversation(conversation_id, title):
+    conversation_id = uuid.UUID(str(conversation_id))
+    title = (title or "").strip()
+
+    if not title:
+        raise ValueError("Conversation title cannot be empty")
+
+    with get_connection() as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                """
+                UPDATE conversations
+                SET title = %s,
+                    updated_at = NOW()
+                WHERE id = %s
+                RETURNING *
+                """,
+                (title[:200], conversation_id),
+            )
+            return cur.fetchone()
+
+
+def delete_conversation(conversation_id):
+    conversation_id = uuid.UUID(str(conversation_id))
+
+    with get_connection() as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                """
+                DELETE FROM conversations
+                WHERE id = %s
+                RETURNING id
+                """,
+                (conversation_id,),
+            )
+            return cur.fetchone() is not None

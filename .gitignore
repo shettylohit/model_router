@@ -35,3 +35,4 @@ venv/
 1
 *.backup*
 *.pre-restore
+*.pre-history-*
