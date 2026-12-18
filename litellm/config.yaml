@@ -1,0 +1,54 @@
+model_list:
+  # Existing working model
+  - model_name: ergo-1
+    litellm_params:
+      model: openai/amazon/ergo-1.0
+      api_base: https://api.ai.kodekloud.com/v1
+      api_key: os.environ/KODEKLOUD_API_KEY
+
+  # Economy candidates
+  - model_name: deepseek-flash
+    litellm_params:
+      model: openai/deepseek/deepseek-v4-flash
+      api_base: https://api.ai.kodekloud.com/v1
+      api_key: os.environ/KODEKLOUD_API_KEY
+
+  - model_name: gemini-flash-lite
+    litellm_params:
+      model: openai/google/gemini-3.1-flash-lite
+      api_base: https://api.ai.kodekloud.com/v1
+      api_key: os.environ/KODEKLOUD_API_KEY
+
+  # Coding candidate
+  - model_name: qwen-flash
+    litellm_params:
+      model: openai/qwen/qwen3.8-flash
+      api_base: https://api.ai.kodekloud.com/v1
+      api_key: os.environ/KODEKLOUD_API_KEY
+
+  # Balanced candidate
+  - model_name: gpt-mini
+    litellm_params:
+      model: openai/gpt-5.4-mini
+      api_base: https://api.ai.kodekloud.com/v1
+      api_key: os.environ/KODEKLOUD_API_KEY
+
+  # Premium candidates
+  - model_name: claude-sonnet
+    litellm_params:
+      model: openai/claude-sonnet-5-5
+      api_base: https://api.ai.kodekloud.com/v1
+      api_key: os.environ/KODEKLOUD_API_KEY
+
+  - model_name: gpt-premium
+    litellm_params:
+      model: openai/gpt-6-luna
+      api_base: https://api.ai.kodekloud.com/v1
+      api_key: os.environ/KODEKLOUD_API_KEY
+
+general_settings:
+  master_key: os.environ/LITELLM_MASTER_KEY
+
+litellm_settings:
+  drop_params: true
+  request_timeout: 120

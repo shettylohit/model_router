@@ -1,0 +1,281 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <meta name="theme-color" content="#0b1020">
+    <title>AI Model Router | Dashboard</title>
+    <link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+    <div class="app-shell">
+
+        <aside class="sidebar">
+            <div class="brand">
+                <div class="brand-icon">AI</div>
+                <div>
+                    <h1>Model Router</h1>
+                    <p>Control Center</p>
+                </div>
+            </div>
+
+            <nav class="navigation">
+                <p class="nav-label">WORKSPACE</p>
+                <button class="nav-item active" data-page="overview">
+                    <span>◫</span> Overview
+                </button>
+                <button class="nav-item" data-page="models">
+                    <span>◇</span> Models
+                </button>
+                <button class="nav-item" data-page="allocations">
+                    <span>▤</span> Allocations
+                </button>
+                <button class="nav-item" data-page="usage">
+                    <span>▥</span> Usage Analytics
+                </button>
+                <button class="nav-item" data-page="activity">
+                    <span>↗</span> Routing Activity
+                </button>
+            </nav>
+
+            <div class="sidebar-footer">
+                <div class="connection-indicator"></div>
+                <div>
+                    <strong>Router API</strong>
+                    <p id="connection-status">Not connected</p>
+                </div>
+            </div>
+        </aside>
+
+        <main class="main-content">
+            <header class="topbar">
+                <div>
+                    <p class="breadcrumb">WORKSPACE / <span id="page-breadcrumb">OVERVIEW</span></p>
+                    <h2 id="page-title">Dashboard Overview</h2>
+                </div>
+
+                <div class="topbar-actions">
+                    <span id="last-updated">Not updated yet</span>
+                    <button id="refresh-button" class="button secondary">
+                        ↻ Refresh
+                    </button>
+                    <button id="connect-button" class="button primary">
+                        Connect API
+                    </button>
+                </div>
+            </header>
+
+            <section id="overview-page" class="page active">
+                <div class="welcome-row">
+                    <div>
+                        <h3>Router Overview</h3>
+                        <p>Monitor your model allocations, token balances and routing system.</p>
+                    </div>
+                    <span class="status-pill">
+                        <span class="status-dot"></span> System dashboard
+                    </span>
+                </div>
+
+                <div class="stats-grid">
+                    <article class="stat-card">
+                        <div class="stat-heading">
+                            <span>Total Allocation Pool</span>
+                            <span class="stat-icon purple">▤</span>
+                        </div>
+                        <h3 id="total-pool">—</h3>
+                        <p>All imported allocations</p>
+                    </article>
+
+                    <article class="stat-card">
+                        <div class="stat-heading">
+                            <span>Router Available</span>
+                            <span class="stat-icon green">◈</span>
+                        </div>
+                        <h3 id="available-tokens">—</h3>
+                        <p>After reservations and safety reserve</p>
+                    </article>
+
+                    <article class="stat-card">
+                        <div class="stat-heading">
+                            <span>Estimated Consumed</span>
+                            <span class="stat-icon orange">↗</span>
+                        </div>
+                        <h3 id="consumed-tokens">—</h3>
+                        <p>Router-managed allocations</p>
+                    </article>
+
+                    <article class="stat-card">
+                        <div class="stat-heading">
+                            <span>Mapped Models</span>
+                            <span class="stat-icon blue">◇</span>
+                        </div>
+                        <h3 id="mapped-models">—</h3>
+                        <p id="allocation-count">— allocations</p>
+                    </article>
+                </div>
+
+                <div class="content-grid">
+                    <article class="panel">
+                        <div class="panel-heading">
+                            <div>
+                                <h3>Token Allocation Summary</h3>
+                                <p>How your allocation pool is distributed</p>
+                            </div>
+                        </div>
+
+                        <div class="allocation-summary">
+                            <div class="summary-row">
+                                <span>Total allocation pool</span>
+                                <strong id="summary-total">—</strong>
+                            </div>
+                            <div class="progress-track">
+                                <div id="mapped-bar" class="progress-fill purple-fill"></div>
+                            </div>
+
+                            <div class="legend-row">
+                                <span><i class="legend-dot purple-dot"></i> Router managed</span>
+                                <strong id="summary-mapped">—</strong>
+                            </div>
+                            <div class="legend-row">
+                                <span><i class="legend-dot gray-dot"></i> Unmapped</span>
+                                <strong id="summary-unmapped">—</strong>
+                            </div>
+                        </div>
+                    </article>
+
+                    <article class="panel">
+                        <div class="panel-heading">
+                            <div>
+                                <h3>Request Statistics</h3>
+                                <p>Recorded API activity</p>
+                            </div>
+                        </div>
+
+                        <div class="request-stats">
+                            <div>
+                                <span>Total requests</span>
+                                <strong id="total-requests">—</strong>
+                            </div>
+                            <div>
+                                <span>Successful requests</span>
+                                <strong id="successful-requests">—</strong>
+                            </div>
+                            <div>
+                                <span>Reported tokens</span>
+                                <strong id="reported-tokens">—</strong>
+                            </div>
+                            <div>
+                                <span>Reported cost</span>
+                                <strong id="reported-cost">—</strong>
+                            </div>
+                        </div>
+                    </article>
+                </div>
+
+                <article class="panel accounting-panel">
+                    <div class="panel-heading">
+                        <div>
+                            <h3>Accounting Information</h3>
+                            <p>Important information about token balances</p>
+                        </div>
+                    </div>
+                    <p id="accounting-note">
+                        Connect to the router API to load accounting information.
+                    </p>
+                </article>
+            </section>
+
+            <section id="models-page" class="page">
+                <div class="section-intro">
+                    <h3>Configured Models</h3>
+                    <p>Models currently registered with the router.</p>
+                </div>
+                <div class="panel table-panel">
+                    <div id="models-content" class="empty-state">
+                        Connect to the API to load model information.
+                    </div>
+                </div>
+            </section>
+
+            <section id="allocations-page" class="page">
+                <div class="section-intro">
+                    <h3>Allocation Management</h3>
+                    <p>Inspect all imported allocation records and their mapping status.</p>
+                </div>
+                <div class="allocation-filters">
+                    <input id="allocation-search" type="search"
+                           placeholder="Search allocations or models...">
+                    <select id="allocation-filter">
+                        <option value="all">All allocations</option>
+                        <option value="mapped">Mapped</option>
+                        <option value="unmapped">Unmapped</option>
+                    </select>
+                </div>
+                <div class="panel table-panel">
+                    <div id="allocations-content" class="empty-state">
+                        Connect to the API to load allocations.
+                    </div>
+                </div>
+            </section>
+
+            <section id="usage-page" class="page">
+                <div class="section-intro">
+                    <h3>Usage Analytics</h3>
+                    <p>Review token consumption and activity by model.</p>
+                </div>
+                <div class="panel table-panel">
+                    <div id="usage-content" class="empty-state">
+                        Connect to the API to load usage analytics.
+                    </div>
+                </div>
+            </section>
+
+            <section id="activity-page" class="page">
+                <div class="section-intro">
+                    <h3>Routing Activity</h3>
+                    <p>Review model selection, fallback attempts and request outcomes.</p>
+                </div>
+                <div id="activity-content" class="activity-list">
+                    <div class="empty-state">
+                        Connect to the API to load routing activity.
+                    </div>
+                </div>
+            </section>
+
+            <footer class="footer">
+                AI Model Router <span>•</span> Internal Control Center
+            </footer>
+        </main>
+    </div>
+
+    <div id="connect-modal" class="modal hidden">
+        <div class="modal-card">
+            <div class="modal-heading">
+                <div>
+                    <h3>Connect to Router API</h3>
+                    <p>Enter your router API key to load dashboard data.</p>
+                </div>
+                <button id="close-modal" class="close-button" aria-label="Close">×</button>
+            </div>
+
+            <label for="api-key">Router API Key</label>
+            <input id="api-key" type="password"
+                   placeholder="Enter your router API key"
+                   autocomplete="off">
+
+            <p class="security-note">
+                Your key is held in browser memory only and is not saved to local storage.
+            </p>
+
+            <p id="connect-error" class="error-message"></p>
+
+            <div class="modal-actions">
+                <button id="cancel-connect" class="button secondary">Cancel</button>
+                <button id="submit-connect" class="button primary">Connect</button>
+            </div>
+        </div>
+    </div>
+
+    <script src="/static/app.js"></script>
+</body>
+</html>

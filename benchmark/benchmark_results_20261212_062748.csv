@@ -1,0 +1,818 @@
+timestamp_utc,model,task,max_tokens,status,response_status,finish_reason,http_status,latency_seconds,response_length,prompt_tokens,completion_tokens,total_tokens,reported_cost_usd,response,error
+2026-12-12T06:23:14.997617+00:00,deepseek-flash,simple,150,success,complete_candidate,stop,200,1.29,601,30,135,165,2.7e-05,"- **A Docker image is like a recipe or blueprint** – it’s a read-only, frozen snapshot of everything your app needs (code, libraries, settings) that you can share and reuse.
+- **A Docker container is like the actual meal you cook from that recipe** – it’s a running, isolated instance of the image, where the app is live and can be started, stopped, or deleted.
+- **Images are permanent and reusable; containers are temporary and changeable** – you can create many containers from one image, and any changes you make inside a container (like saving files) are lost unless you save them as a new image.",
+2026-12-12T06:23:19.586500+00:00,deepseek-flash,coding,800,truncated,truncated,length,200,3.59,3217,56,800,856,0.00014904,"Here's a complete Python 3 script that checks TCP port reachability with all the requested features:
+
+```python
+#!/usr/bin/env python3
+""""""
+TCP Port Scanner - Checks if TCP ports on a given host are reachable.
+
+Usage: python port_scanner.py <host> <port1> [port2] [port3] ...
+Example: python port_scanner.py example.com 80 443 8080
+""""""
+
+import socket
+import sys
+import argparse
+from datetime import datetime
+
+def validate_port(port):
+    """"""Validate that port is in valid range (1-65535).""""""
+    return 1 <= port <= 65535
+
+def scan_port(host, port, timeout=2.0):
+    """"""
+    Check if a TCP port is reachable on the given host.
+    
+    Args:
+        host: Target hostname or IP address
+        port: Port number to check
+        timeout: Connection timeout in seconds
+        
+    Returns:
+        Tuple of (is_open, error_message or None)
+    """"""
+    try:
+        # Resolve hostname to get IP address
+        ip_address = socket.gethostbyname(host)
+    except socket.gaierror:
+        return False, f""Failed to resolve hostname '{host}'""
+    
+    # Create a socket object
+    sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    sock.settimeout(timeout)
+    
+    attempt_time = datetime.now().strftime(""%H:%M:%S"")
+    
+    try:
+        # Try to connect to the host on the specified port
+        result = sock.connect_ex((ip_address, port))
+        
+        if result == 0:
+            return True, f""Connected successfully at {attempt_time}""
+        else:
+            return False, f""Connection refused (error code: {result})""
+            
+    except socket.timeout:
+        return False, f""Connection timed out after {timeout} seconds""
+    except socket.error as e:
+        return False, f""Socket error: {e}""
+    finally:
+        sock.close()
+
+def main():
+    parser = argparse.ArgumentParser(
+        description='Check if TCP ports are reachable on a host',
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+        epilog='''Example:
+  python port_scanner.py example.com 80 443
+  python port_scanner.py localhost 22 80 8080
+  python port_scanner.py 192.168.1.1 53 --timeout 5'''
+    )
+    
+    parser.add_argument('host', help='Hostname or IP address to scan')
+    parser.add_argument('ports', nargs='+', help='Port number(s) to check')
+    parser.add_argument('--timeout', type=float, default=2.0,
+                       help='Connection timeout in seconds (default: 2)')
+    
+    args = parser.parse_args()
+    host = args.host
+    ports = args.ports
+    timeout = args.timeout
+    
+    # Validate timeout
+    if timeout <= 0:
+        print(""Error: Timeout must be a positive number."")
+        sys.exit(1)
+    
+    # Validate ports
+    valid_ports = []
+    invalid_ports = []
+    
+    for port_str in ports:
+        try:
+            port = int(port_str)
+        except ValueError:
+            invalid_ports.append(port_str)
+            continue
+        
+        if validate_port(port):
+            valid_ports.append(port)
+        else:
+            invalid_ports.append(port_str)
+    
+    # Print errors for invalid ports
+    if invalid_ports:
+        print(f""Invalid ports (must be between 1 and 65535): {', '.join(invalid_ports)}"")
+        if not valid_ports:
+            sys.exit(1)
+    
+",
+2026-12-12T06:23:25.307904+00:00,deepseek-flash,devops_troubleshooting,800,truncated,truncated,length,200,4.72,2958,74,800,874,0.00015066,"Here is a systematic, step-by-step troubleshooting process. I'll structure this as a **""Formulate Hypothesis → Test → Fix""** loop, using the `kubectl` command suite.
+
+---
+
+### Phase 1: Establish the Current State (Observation)
+
+Don't change anything yet. Gather raw data.
+
+```bash
+# 1. Confirm the Deployment spec and replicas
+kubectl get deployment <deployment-name> -o wide
+
+# 2. List all pods, their status, restarts, and AGE
+kubectl get pods -l app=<your-app-label> -o wide
+
+# 3. Check the ReplicaSet (which controls the pods)
+kubectl get rs -l app=<your-app-label> -o wide
+
+# 4. Get detailed events at the namespace level (this is gold)
+kubectl get events --sort-by='.lastTimestamp' | tail -30
+```
+
+**Key Observations:**
+- You will likely see `CrashLoopBackOff` with a high restart count.
+- The `events` will show `Back-off restarting failed container` but *not* the root cause (that's in logs).
+
+---
+
+### Phase 2: Inspect Logs (Isolation)
+
+```bash
+# 5. Get the last 50 lines of logs for the current (and previous) container
+kubectl logs <pod-name> --tail=50
+
+# 6. Since it's crashing, get logs from the LAST attempt (--previous)
+kubectl logs <pod-name> --previous --tail=50
+```
+
+**What you'll likely see (the 'connection refused' error):**
+```
+Error: dial tcp 10.233.64.3:5432: connect: connection refused
+```
+This tells us the app is trying to reach a Postgres at a specific IP/port but nothing is listening there *from the pod's network perspective*.
+
+---
+
+### Phase 3: Diagnose Database Connectivity (Network & Resolution)
+
+Since the DB is not in the same pod, we must test the network path.
+
+**Hypothesis A: The database service endpoint is wrong.**
+
+```bash
+# 7. Check what services exist and their selectors
+kubectl get svc -o wide
+
+# 8. Check the Endpoints (if a service has no endpoints, it's broken)
+kubectl get endpoints <postgres-svc-name> 
+
+# 9. Verify the DNS resolution from inside a pod (using a temporary debug container)
+kubectl run -it --rm debug-network --image=busybox -- /bin/sh
+# Inside the pod shell, try:
+# nslookup <postgres-svc-name>
+# telnet <postgres-svc-name> 5432
+```
+
+**Fix verification if the Service isn't resolving:**
+- If `endpoints` is empty, the `selector` in the Service YAML doesn't match the DB pod's labels.
+- If DNS fails, check if the Service is named correctly vs. the app's env variable.
+
+**Hypothesis B: The Database Pod is listening on a different port.**
+
+```bash
+# 10. Check the actual Postgres pod's exposed ports
+kubectl get pod <db-pod-name> -o jsonpath='{.spec.containers[*].ports}'
+
+# 11. Check the Service targetPort
+kubectl get svc <postgres-svc-name> -o yaml | grep -A5 ""ports:""
+```
+
+**Fix:** Update the Deployment's `POSTGRES_PORT` env var or the Service port to match.
+
+---
+
+### Phase 4: Investigate Configuration & Environment Variables
+
+**Hypothesis C: The app is configured with the wrong database name/user/password, but the error is a *connection* error.**
+
+Even if credentials are wrong,",
+2026-12-12T06:23:27.172427+00:00,gemini-flash-lite,simple,150,success,complete_candidate,stop,200,0.86,382,27,85,112,0.00013425,"*   A **Docker image** is a read-only template that contains the application code and everything needed to run it, like a static snapshot.
+*   A **Docker container** is a live, running instance of an image that performs the actual work in an isolated environment.
+*   You can think of the image as the **recipe** and the container as the **finished dish** prepared from that recipe.",
+2026-12-12T06:23:30.285668+00:00,gemini-flash-lite,coding,800,success,complete_candidate,stop,200,2.11,2498,50,694,744,0.0010535,"This script uses the `socket` module from the Python standard library to attempt TCP connections. It includes error handling, a configurable timeout, and input validation to ensure the hostname and ports are valid.
+
+### The Python Script (`port_checker.py`)
+
+```python
+import socket
+import sys
+
+def check_port(host, port, timeout=2):
+    """"""Checks if a TCP port is open on the specified host.""""""
+    try:
+        # Create a socket object (IPv4, TCP)
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+            s.settimeout(timeout)
+            result = s.connect_ex((host, port))
+            # result 0 means the connection was successful
+            return result == 0
+    except socket.gaierror:
+        return ""Invalid Hostname""
+    except Exception as e:
+        return f""Error: {e}""
+
+def main():
+    if len(sys.argv) < 3:
+        print(""Usage: python3 port_checker.py <host> <port1,port2,port3...>"")
+        sys.exit(1)
+
+    host = sys.argv[1]
+    try:
+        ports = [int(p) for p in sys.argv[2].split(',')]
+    except ValueError:
+        print(""Error: Ports must be comma-separated integers."")
+        sys.exit(1)
+
+    print(f""--- Checking {host} ---"")
+    for port in ports:
+        status = check_port(host, port)
+        if status is True:
+            print(f""Port {port:5}: OPEN"")
+        elif status is False:
+            print(f""Port {port:5}: CLOSED"")
+        else:
+            print(f""Port {port:5}: {status}"")
+
+if __name__ == ""__main__"":
+    main()
+```
+
+### How to use it
+
+1.  **Save the code** above into a file named `port_checker.py`.
+2.  **Run it from your terminal** using the following syntax:
+    `python3 port_checker.py <hostname_or_ip> <port_list>`
+
+#### Examples:
+
+*   **Checking multiple ports on Google's public DNS:**
+    ```bash
+    python3 port_checker.py 8.8.8.8 53,80,443
+    ```
+
+*   **Checking localhost ports:**
+    ```bash
+    python3 port_checker.py localhost 22,80,8080
+    ```
+
+### Key Features:
+*   **`socket.connect_ex`**: This is preferred over `connect` because it returns an error code instead of raising an exception for failed connections, making the code cleaner.
+*   **`with` statement**: Automatically closes the socket connection after the check, preventing resource leaks.
+*   **Timeout Handling**: Set to 2 seconds by default to prevent the script from hanging on unresponsive ports.
+*   **Input Validation**: Ensures that the provided ports are valid integers and that the command-line arguments are structured correctly.",
+2026-12-12T06:23:34.698497+00:00,gemini-flash-lite,devops_troubleshooting,800,truncated,truncated,length,200,3.41,3219,69,796,865,0.00121125,"Troubleshooting a `CrashLoopBackOff` caused by a connectivity issue requires a structured approach to isolate whether the problem lies with **DNS resolution**, **network policies/firewalls**, or **database configuration**.
+
+Here is the systematic process to diagnose and resolve this.
+
+---
+
+### Step 1: Analyze the Environment and Network
+Since the image pulls correctly, the application is starting but failing its health check or failing to initialize because it cannot reach the database.
+
+**Verify the target address:**
+Check the configuration (ConfigMaps or Secrets) to see what hostname the application is using to connect to PostgreSQL.
+```bash
+kubectl get deployment <deployment-name> -o yaml
+# Look for env variables like DB_HOST, DATABASE_URL, etc.
+```
+
+### Step 2: Test Network Connectivity (The ""Ephemeral Debug Container"")
+If the pod is crashing, you cannot `exec` into it. Use an ephemeral container to test connectivity from within the same network namespace.
+
+```bash
+# Spin up a temporary pod in the same namespace with networking tools
+kubectl debug -it <pod-name-from-deployment> --image=busybox --target=<container-name>
+```
+
+Once inside the shell, test connectivity using `nc` (netcat) or `telnet`:
+```sh
+# Test if the DB port is open
+nc -zv <db-hostname> <port>
+```
+
+**Likely Outcomes:**
+1.  **""Name or service not known"":** DNS issue. The pod cannot resolve the PostgreSQL hostname.
+2.  **""Connection timed out"":** Network Policy or Firewall issue. The packets are being dropped.
+3.  **""Connection refused"":** The DB server is reachable, but the application is hitting a ""closed door"" (DB is down, or wrong port).
+
+---
+
+### Step 3: Investigate Potential Causes
+
+#### Case A: DNS Resolution (CoreDNS)
+*   **The Cause:** If the DB is in a different namespace or not in the same K8s cluster, the short hostname (e.g., `postgres-service`) won't work.
+*   **The Verification:** Try `nslookup <db-hostname>`.
+*   **The Fix:** Use the Fully Qualified Domain Name (FQDN): `<service-name>.<namespace>.svc.cluster.local`.
+
+#### Case B: Network Policies
+*   **The Cause:** A `NetworkPolicy` might exist that allows ingress to the DB from specific pods but not from yours.
+*   **The Verification:** Check if any NetworkPolicies exist in the database's namespace:
+    ```bash
+    kubectl get networkpolicy -n <db-namespace>
+    ```
+*   **The Fix:** Update the NetworkPolicy to allow ingress traffic from the application pod’s labels on the PostgreSQL port (default 5432).
+
+#### Case C: Database Listening Configuration
+*   **The Cause:** PostgreSQL by default often only listens on `localhost` (`127.0.0.1`) inside its own container/pod.
+*   **The Verification:** Check the PostgreSQL `postgresql.conf`.
+*   **The Fix:** Ensure `listen_addresses = '*'` is set in `postgresql.conf` and that the `pg_hba.conf` file allows connections from your application pod's IP range.
+
+#### Case D: Wrong Port/Service
+*   **The Cause:** You might be connecting to the DB ClusterIP instead of the Service port, or the DB service is not actually forwarding to the pod.
+*   **The Verification:**
+    ```bash
+    kubectl describe svc <db-service-name> -n <db-namespace>
+    ```
+    Ensure the `Endpoints` field is populated with",
+2026-12-12T06:23:39.128445+00:00,qwen-flash,simple,150,success,complete_candidate,stop,200,3.43,239,88,105,193,6.343e-05,"- A Docker image is a read-only template that contains everything needed to run an application.
+- A Docker container is a running instance of that image.
+- Think of the image as a recipe and the container as the finished meal made from it.",
+2026-12-12T06:25:37.830809+00:00,qwen-flash,coding,800,truncated,truncated,length,200,117.7,2986,110,10588,10698,0.00499396,"Below is a complete, runnable Python 3 script that checks whether TCP ports on a given host are reachable. It uses only the Python standard library, supports multiple ports, includes timeout handling, validates input, prints clear output, and uses a non-zero exit code if any port is not reachable.
+
+Save it as `check_tcp_ports.py`.
+
+```python
+#!/usr/bin/env python3
+""""""
+check_tcp_ports.py
+
+Check whether a list of TCP ports on a host are reachable.
+
+Uses only the Python standard library.
+
+Usage examples:
+  python3 check_tcp_ports.py 127.0.0.1 22,80,443
+  python3 check_tcp_ports.py example.com 22,80,443 --timeout 2
+  python3 check_tcp_ports.py localhost 22,8080,8443 -t 1 -w 10
+""""""
+
+import argparse
+import concurrent.futures
+import socket
+import sys
+from typing import List, Tuple
+
+
+def parse_ports(raw_ports: str) -> List[int]:
+    """"""
+    Parse a comma-separated port list.
+
+    Accepts input like: ""22,80,443"" or ""22, 80 , 443"".
+    Rejects invalid values and duplicate ports are removed.
+    """"""
+    if not raw_ports.strip():
+        raise ValueError(""port list is empty"")
+
+    ports = []
+    seen = set()
+
+    for item in raw_ports.split("",""):
+        item = item.strip()
+        if not item:
+            raise ValueError(""empty port entry"")
+
+        try:
+            port = int(item)
+        except ValueError:
+            raise ValueError(f""'{item}' is not an integer"") from None
+
+        if port < 1 or port > 65535:
+            raise ValueError(f""{port} is outside the valid TCP port range 1-65535"")
+
+        if port in seen:
+            continue
+
+        seen.add(port)
+        ports.append(port)
+
+    return ports
+
+
+def check_port(host: str, port: int, timeout: float) -> Tuple[int, str]:
+    """"""
+    Attempt a TCP connection to host:port.
+
+    Returns a tuple of (port, status_string).
+    Status ""reachable"" means the TCP handshake succeeded.
+    """"""
+    try:
+        sock = socket.create_connection((host, port), timeout=timeout)
+    except socket.gaierror as exc:
+        return port, f""not reachable (host lookup failed: {exc})""
+    except (socket.timeout, TimeoutError):
+        return port, f""not reachable (timed out after {timeout:g}s)""
+    except ConnectionRefusedError:
+        return port, ""not reachable (connection refused; likely closed)""
+    except OSError as exc:
+        return port, f""not reachable (network error: {exc})""
+    except Exception as exc:
+        return port, f""not reachable (unexpected error: {exc})""
+    else:
+        try:
+            sock.close()
+        except OSError:
+            pass
+        return port, ""reachable""
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(
+        description=(
+            ""Check whether TCP ports on a host are reachable ""
+            ""using only the Python standard library.""
+        )
+    )
+
+    parser.add_argument(
+        ""host"",
+        help=""target hostname or IP address""
+    )
+
+    parser.add_argument(
+        ""ports"",
+        help=""comma-separated port list, e.g. 22,80,443""
+    )
+
+",
+2026-12-12T06:26:56.319053+00:00,qwen-flash,devops_troubleshooting,800,truncated,truncated,length,200,77.49,3211,130,5752,5882,0.00272424,"Below is a systematic way to troubleshoot a Kubernetes application whose pods are in `CrashLoopBackOff` because the app receives **connection refused** when connecting to PostgreSQL. Since all replicas fail, the root cause is likely systemic: database/service availability, network reachability, DNS, app configuration, or startup ordering. Do **not** assume the database is in the same pod as the application.
+
+---
+
+## 1. Understand the symptom
+
+`connection refused` usually means:
+
+- The application attempted to open a TCP connection to PostgreSQL.
+- Something actively rejected the connection, or the target endpoint existed but had no ready backend.
+- This is usually **not** a bad username/password failure, though authentication can fail later.
+
+A common case in Kubernetes: if a `Service` exists but has **no ready endpoints**, connecting to the ClusterIP may return `connection refused`.
+
+So the first goal is to answer:
+
+1. What PostgreSQL endpoint is the application actually trying to connect to?
+2. Does that service exist and have ready endpoints?
+3. Is PostgreSQL itself listening on the expected port?
+4. Is the network path between app pods and the PostgreSQL endpoint allowed?
+5. Is the app starting before PostgreSQL is ready?
+
+---
+
+## 2. Inspect the failing application pods
+
+Use labels to inspect all replicas:
+
+```bash
+kubectl get pods -n app-namespace -l app=my-application -o wide
+```
+
+Watch the restart behavior:
+
+```bash
+kubectl get pods -n app-namespace -l app=my-application -w
+```
+
+Get detailed pod state:
+
+```bash
+kubectl describe pod -n app-namespace <app-pod-name>
+```
+
+Look for:
+
+- `State`
+- `Reason: CrashLoopBackOff`
+- `Exit Code`
+- `Restart Count`
+- `Events`
+- Container spec
+- Probes: liveness, readiness, startup
+
+Example custom output for status and restarts:
+
+```bash
+kubectl get pods -n app-namespace -l app=my-application \
+  -o custom-columns=NAME:.metadata.name,PHASE:.status.phase,READY:.status.conditions[?(@.type==""Ready"")].status,RESTARTS:.status.containerStatuses[0].restartCount,REASON:.status.containerStatuses[0].state.waiting.reason
+```
+
+---
+
+## 3. Read the application logs
+
+Check the current container logs:
+
+```bash
+kubectl logs -n app-namespace <app-pod-name> --tail=200 --prefix --timestamps
+```
+
+Check logs from the previous crash:
+
+```bash
+kubectl logs -n app-namespace <app-pod-name> --previous --tail=200
+```
+
+If there are multiple containers:
+
+```bash
+kubectl logs -n app-namespace <app-pod-name> --all-containers --prefix --tail=200
+kubectl logs -n app-namespace <app-pod-name> -c <container-name> --previous --tail=200
+```
+
+You want to identify:
+
+- The PostgreSQL host being used.
+- The port being used.
+- Whether the failure happens before or after DNS resolution.
+- Whether the app exits immediately.
+- Whether Kubernetes probes are killing the container.
+
+---
+
+## 4. Determine the exact PostgreSQL endpoint the app uses
+
+Before fixing anything, find out what the application is actually connecting to.
+
+Inspect the Deployment:
+
+```bash
+kubectl get deployment -n app-namespace my-application -o yaml
+```
+
+Look for:
+
+```yaml
+env:
+  - name: DATABASE_URL
+  - name: DB_HOST
+  - name: POSTGRES_HOST
+  - name: DB_PORT
+  - name: POSTGRES_PORT
+envFrom:",
+2026-12-12T06:26:57.522590+00:00,gpt-mini,simple,150,success,complete_candidate,stop,200,0.2,316,32,72,104,0.000348,"- A **Docker image** is a read-only blueprint or template that contains an app and everything it needs to run.
+- A **Docker container** is a running instance of that image — like a live copy of the blueprint in action.
+- You can use one image to start many containers, and each container is isolated from the others.",
+2026-12-12T06:27:05.103267+00:00,gpt-mini,coding,800,truncated,truncated,length,200,6.58,3319,55,800,855,0.00364125,"```python
+#!/usr/bin/env python3
+""""""
+tcp_port_check.py
+
+Check whether a list of TCP ports on a given host are reachable.
+
+Uses only the Python standard library.
+
+Examples:
+  python3 tcp_port_check.py example.com 22 80 443
+  python3 tcp_port_check.py 127.0.0.1 1-1024 --timeout 1.5
+""""""
+
+import argparse
+import socket
+import sys
+from typing import List, Tuple
+
+
+def parse_ports(port_args: List[str]) -> List[int]:
+    """"""Parse ports from command-line arguments, supporting single ports and ranges.""""""
+    ports = set()
+
+    for item in port_args:
+        if ""-"" in item:
+            parts = item.split(""-"", 1)
+            if len(parts) != 2 or not parts[0] or not parts[1]:
+                raise ValueError(f""Invalid port range: {item}"")
+            start = int(parts[0])
+            end = int(parts[1])
+            if start > end:
+                raise ValueError(f""Invalid port range (start > end): {item}"")
+            for p in range(start, end + 1):
+                ports.add(p)
+        else:
+            ports.add(int(item))
+
+    validated = []
+    for p in sorted(ports):
+        if p < 1 or p > 65535:
+            raise ValueError(f""Port out of valid range (1-65535): {p}"")
+        validated.append(p)
+
+    return validated
+
+
+def check_port(host: str, port: int, timeout: float) -> Tuple[bool, str]:
+    """"""Attempt a TCP connection to host:port within timeout.""""""
+    try:
+        with socket.create_connection((host, port), timeout=timeout):
+            return True, ""open""
+    except socket.timeout:
+        return False, ""timeout""
+    except (ConnectionRefusedError, OSError) as e:
+        return False, f""closed/unreachable ({e})""
+
+
+def resolve_host(host: str, timeout: float) -> str:
+    """"""Resolve host to ensure it's valid before scanning.""""""
+    # getaddrinfo uses the system resolver; set default timeout for socket ops.
+    old_timeout = socket.getdefaulttimeout()
+    try:
+        socket.setdefaulttimeout(timeout)
+        infos = socket.getaddrinfo(host, None)
+        if not infos:
+            raise socket.gaierror(f""Could not resolve host: {host}"")
+        # Return the first resolved address for display only.
+        return infos[0][4][0]
+    finally:
+        socket.setdefaulttimeout(old_timeout)
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(
+        description=""Check whether TCP ports on a given host are reachable.""
+    )
+    parser.add_argument(""host"", help=""Target host name or IP address"")
+    parser.add_argument(
+        ""ports"",
+        nargs=""+"",
+        help=""Ports to check, e.g. 22 80 443 or ranges like 1-1024"",
+    )
+    parser.add_argument(
+        ""--timeout"",
+        type=float,
+        default=1.0,
+        help=""Connection timeout in seconds (default: 1.0)"",
+    )
+
+    args = parser.parse_args()
+
+    if args.timeout <= 0:
+        print(""Error: --timeout must be greater than 0."", file=sys.stderr)
+        return 2
+
+    try:
+        ports = parse_ports(args.ports)
+    except ValueError as e:
+        print(f""Error: {e}"", file=sys.stderr)
+        return 2
+
+    if not ports:
+        print(""Error: No valid ports provided."", file=sys.stderr)
+        return 2
+
+    try:
+        resolved_ip = resolve_host(args.host, args.timeout)
+    except socket.gaierror as e:
+        print(f""Error: Unable to resolve host '{args.host}': {e}"", file=sys.stderr)
+        return ",
+2026-12-12T06:27:12.101691+00:00,gpt-mini,devops_troubleshooting,800,truncated,truncated,length,200,6.0,3293,76,800,876,0.003657,"Here’s a systematic way to troubleshoot this kind of CrashLoopBackOff when the image pulls fine and the app logs show `connection refused` to PostgreSQL.
+
+## 1) Confirm the symptom and get basic pod details
+
+Start by identifying which pods are failing and whether they’re restarting because the app exits after failing to connect to the DB.
+
+```bash
+kubectl get pods -l app=<your-app> -o wide
+kubectl describe pod <pod-name>
+kubectl logs <pod-name>
+kubectl logs <pod-name> --previous
+```
+
+### What to look for
+- `CrashLoopBackOff` in `kubectl get pods`
+- In `describe`, check:
+  - container `Last State`
+  - `Exit Code`
+  - restart count
+  - Events section
+- In logs, confirm the exact database host/port being used and whether the error is:
+  - `connection refused`
+  - `no route to host`
+  - `i/o timeout`
+  - `authentication failed`
+
+### Why this matters
+`connection refused` usually means:
+- the target IP is reachable, but nothing is listening on that port, or
+- the app is connecting to the wrong host/port, or
+- a Service/endpoint exists but points to no healthy backend.
+
+---
+
+## 2) Inspect the Deployment and environment configuration
+
+Check what the app is configured to use for PostgreSQL.
+
+```bash
+kubectl get deployment <deployment-name> -o yaml
+kubectl describe deployment <deployment-name>
+```
+
+Look for:
+- environment variables like `POSTGRES_HOST`, `DB_HOST`, `DATABASE_URL`
+- ConfigMap or Secret references
+- command/args overriding startup behavior
+- readiness/liveness probes that may be killing the pod prematurely
+
+### Verify
+If the DB host is set via env vars, inspect them:
+
+```bash
+kubectl get pod <pod-name> -o yaml
+```
+
+If the database URL is stored in a Secret/ConfigMap:
+
+```bash
+kubectl get secret <secret-name> -o yaml
+kubectl get configmap <configmap-name> -o yaml
+```
+
+### Likely causes here
+- Wrong hostname in config
+- Wrong port
+- Wrong namespace in a DNS name
+- App using `localhost` when DB is actually external or in another service
+- Secret/config values not updated or missing
+
+### How to verify a fix
+After changing config, redeploy and check:
+```bash
+kubectl rollout restart deployment <deployment-name>
+kubectl rollout status deployment <deployment-name>
+kubectl get pods -w
+kubectl logs -f <new-pod-name>
+```
+
+---
+
+## 3) Identify whether PostgreSQL is inside Kubernetes or external
+
+You said not to assume it is in the same pod. Good — treat it as either:
+1. a Kubernetes Service in the cluster, or
+2. an external database endpoint.
+
+### If PostgreSQL is in-cluster
+List Services and Endpoints:
+
+```bash
+kubectl get svc
+kubectl get endpoints
+kubectl get endpointslices
+```
+
+If you know the namespace:
+
+```bash
+kubectl get svc -n <db-namespace>
+kubectl get endpoints -n <db-namespace>
+```
+
+### What to check
+- Does the PostgreSQL Service exist?
+- Does it have endpoints?
+- Are the endpoints ready?
+- Does the service port match PostgreSQL’s listening port (usually 5432)?
+
+### Common issue
+A Service exists but has **no endpoints** because:
+- the DB pod is not Ready
+- labels don’t match the Service selector
+- the DB deployment/statefulset is down
+
+### Verify
+If PostgreSQL is in-cluster, confirm endpoints are populated:
+
+```bash
+kubectl describe svc <postgres-service>
+kubectl get endpoints <postgres-service> -o yaml
+```
+
+If endpoints are empty,",
+2026-12-12T06:27:13.293441+00:00,claude-sonnet,simple,150,success,complete_candidate,stop,200,0.19,457,51,142,193,,"- **Image = blueprint:** A Docker image is a read-only template that contains your app, its code, libraries, and settings, all packaged together.
+- **Container = running instance:** A container is a live, running copy created from an image. You can start, stop, and delete it, and run many containers from the same image.
+- **Analogy:** Think of an image as a recipe and a container as the meal you cook from it. Changing the meal doesn't change the recipe.",
+2026-12-12T06:27:20.838088+00:00,claude-sonnet,coding,800,truncated,truncated,length,200,6.54,153,82,800,882,,"```python
+#!/usr/bin/env python3
+""""""
+port_check.py - Check whether TCP ports on a host are reachable.
+
+Uses only the Python standard library.
+
+Usage exam",
+2026-12-12T06:27:29.032828+00:00,claude-sonnet,devops_troubleshooting,800,empty_content,empty,length,200,7.19,0,131,800,931,,,
+2026-12-12T06:27:30.208623+00:00,gpt-premium,simple,150,success,complete_candidate,stop,200,0.18,217,32,87,119,4.67e-05,"- A **Docker image** is a packaged blueprint for an application.
+- A **Docker container** is a running instance created from an image.
+- You can use one image to create many containers; each container runs separately.",
+2026-12-12T06:27:37.675084+00:00,gpt-premium,coding,800,empty_content,empty,length,200,6.47,0,55,800,855,0.0004055,,
+2026-12-12T06:27:47.598478+00:00,gpt-premium,devops_troubleshooting,800,empty_content,empty,length,200,8.92,0,76,800,876,0.0004076,,

@@ -1,0 +1,1004 @@
+timestamp_utc,model,task,status,finish_reason,latency_seconds,response_length,prompt_tokens,completion_tokens,total_tokens,reported_cost_usd,response,error
+2026-12-12T06:43:03.720618+00:00,deepseek-flash,coding,truncated,length,0.17,6920,31,1600,1631,0.00029079,"Here's a complete, runnable Python TCP port checker using only the standard library:
+
+```python
+#!/usr/bin/env python3
+""""""
+TCP Port Checker - A simple port scanning utility using only the standard library.
+
+Usage:
+    python port_checker.py <host> <ports>
+    python port_checker.py example.com 80,443,8080
+    python port_checker.py 192.168.1.1 1-100
+
+Args:
+    host: IP address or hostname to check
+    ports: Comma-separated list of ports and/or hyphenated ranges (e.g., 80,443,1024-2048)
+""""""
+
+import sys
+import socket
+import time
+from concurrent.futures import ThreadPoolExecutor, as_completed
+from typing import List, Set, Tuple
+
+class PortChecker:
+    def __init__(self, host: str, timeout: float = 2.0, max_threads: int = 100):
+        """"""
+        Initialize the port checker.
+        
+        Args:
+            host: Target hostname or IP address
+            timeout: Connection timeout in seconds
+            max_threads: Maximum number of concurrent connection attempts
+        """"""
+        self.host = host
+        self.timeout = timeout
+        self.max_threads = max_threads
+        
+    def check_port(self, port: int) -> Tuple[int, bool]:
+        """"""
+        Check if a single port is open.
+        
+        Args:
+            port: Port number to check
+            
+        Returns:
+            Tuple of (port, is_open)
+        """"""
+        sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        sock.settimeout(self.timeout)
+        
+        try:
+            result = sock.connect_ex((self.host, port))
+            return (port, result == 0)
+        except socket.error:
+            return (port, False)
+        finally:
+            sock.close()
+    
+    def check_ports(self, ports: List[int]) -> List[Tuple[int, bool]]:
+        """"""
+        Check multiple ports concurrently.
+        
+        Args:
+            ports: List of port numbers to check
+            
+        Returns:
+            List of (port, is_open) tuples
+        """"""
+        results = []
+        
+        # Validate all ports before checking
+        for port in ports:
+            if not 0 < port < 65536:
+                raise ValueError(f""Port {port} is out of range (1-65535)"")
+        
+        if len(ports) == 1:
+            # Single port check - no threading needed
+            results.append(self.check_port(ports[0]))
+        else:
+            # Multi-port check with threading
+            with ThreadPoolExecutor(max_workers=min(self.max_threads, len(ports))) as executor:
+                future_to_port = {executor.submit(self.check_port, port): port for port in ports}
+                
+                for future in as_completed(future_to_port):
+                    port, is_open = future.result()
+                    results.append((port, is_open))
+        
+        # Sort by port number for consistent output
+        results.sort(key=lambda x: x[0])
+        return results
+
+def parse_ports(port_string: str) -> Set[int]:
+    """"""
+    Parse a comma-separated list of ports and ranges.
+    
+    Args:
+        port_string: String like ""80,443,1024-2048""
+        
+    Returns:
+        Set of parsed port numbers
+        
+    Raises:
+        ValueError: If the port string is malformed
+    """"""
+    if not port_string.strip():
+        raise ValueError(""Port list cannot be empty"")
+    
+    ports = set()
+    parts = port_string.split(',')
+    
+    for part in parts:
+        part = part.strip()
+        if not part:
+            continue
+            
+        if '-' in part:
+            # Range like ""1024-2048""
+            range_parts = part.split('-')
+            if len(range_parts) != 2:
+                raise ValueError(f""Invalid port range: {part}"")
+            
+            try:
+                start = int(range_parts[0])
+                end = int(range_parts[1])
+            except ValueError:
+                raise ValueError(f""Invalid port range: {part} - non-numeric values"")
+            
+            if start > end:
+                raise ValueError(f""Invalid port range: {part} - start > end"")
+            
+            if not (0 < start < 65536 and 0 < end < 65536):
+                raise ValueError(f""Port range {part} is out of bounds (1-65535)"")
+            
+            # Add all ports in range
+            ports.update(range(start, end + 1))
+        else:
+            # Single port
+            try:
+                port = int(part)
+            except ValueError:
+                raise ValueError(f""Invalid port: {part} - non-numeric value"")
+            
+            if not 0 < port < 65536:
+                raise ValueError(f""Port {port} is out of range (1-65535)"")
+            
+            ports.add(port)
+    
+    if not ports:
+        raise ValueError(""No valid ports were found in the input"")
+    
+    return ports
+
+def validate_host(host: str) -> bool:
+    """"""
+    Validate that a host is reachable.
+    
+    Args:
+        host: Hostname or IP address
+        
+    Returns:
+        True if host can be resolved
+            
+    Raises:
+        ValueError: If host is invalid
+    """"""
+    if not host or not host.strip():
+        raise ValueError(""Host cannot be empty"")
+    
+    try:
+        socket.gethostbyname(host)
+        return True
+    except socket.gaierror:
+        raise ValueError(f""Could not resolve host: {host}"")
+
+def main():
+    """"""Main entry point for the port checker.""""""
+    # Check command line arguments
+    if len(sys.argv) != 3:
+        print(__doc__)
+        print(""\nError: Requires exactly 2 arguments: host and ports"")
+        sys.exit(1)
+    
+    host = sys.argv[1]
+    port_string = sys.argv[2]
+    
+    try:
+        # Validate host
+        validate_host(host)
+        
+        # Parse ports
+        ports = parse_ports(port_string)
+        port_list = sorted(ports)
+        
+        print(f""Checking {len(port_list)} port(s) on {host}..."")
+        print(f""Host: {host}"")
+        print(f""Time: {time.strftime('%Y-%m-%d %H:%M:%S')}"")
+        print(""-"" * 60)
+        
+        # Create checker with reasonable defaults
+        checker = PortChecker(host, timeout=2.0, max_threads=100)
+        
+        # Perform port check
+        start_time = time.time()
+        results = checker.check_ports(port_list)
+        elapsed = time.time() - start_time
+        
+        # Display results
+        open_ports = []
+        closed_ports = []
+        
+        for port, is_open in results:
+            if is_open:
+                open_ports.append(port)
+                status = ""OPEN""
+            else:
+                closed_ports.append(port)
+                status = ""closed""
+            
+            print(f""Port {port:5d}: {status}"")
+        
+        print(""-"" * 60)
+        print(f""Open ports ({len(open_ports)}): {open_ports}"")
+        print(f""Closed ports ({len(closed_ports)}): {closed_ports}"")
+        print(f""Scan completed in {elapsed:.2f} seconds"")
+        
+        return 0 if open_ports else 1
+        
+    except ValueError as e:
+        print(f""Error: {e}"", file=sys.st",
+2026-12-12T06:43:03.913442+00:00,deepseek-flash,devops,truncated,length,0.19,5750,37,1600,1637,0.00029133,"Here's a step-by-step troubleshooting guide for a Kubernetes application in CrashLoopBackOff that can't connect to PostgreSQL:
+
+## Step 1: Check Current Status of Pods
+
+```bash
+# View all pods and their status
+kubectl get pods -A
+
+# Specifically check your application and PostgreSQL pods
+kubectl get pods -n <namespace>
+```
+
+Look for:
+- App pod: `CrashLoopBackOff` status
+- PostgreSQL pod: Should be `Running` or check its status
+
+## Step 2: Examine Application Pod Logs
+
+```bash
+# Get detailed logs from the crashing app pod
+kubectl logs <app-pod-name> -n <namespace>
+
+# Get logs from previous container instance (if restarted)
+kubectl logs <app-pod-name> -n <namespace> --previous
+
+# If multiple containers in pod, specify container
+kubectl logs <app-pod-name> -c <container-name> -n <namespace>
+```
+
+**What to look for:**
+- Connection refused errors
+- Authentication failures
+- Hostname resolution errors
+- Connection timeout messages
+
+## Step 3: Verify PostgreSQL is Running and Healthy
+
+```bash
+# Check PostgreSQL pod status
+kubectl get pods -n <namespace> -l app=postgresql
+
+# Check PostgreSQL pod logs
+kubectl logs <postgresql-pod-name> -n <namespace>
+
+# Check PostgreSQL pod details
+kubectl describe pod <postgresql-pod-name> -n <namespace>
+```
+
+## Step 4: Test Connectivity Between Pods
+
+### 4.1 Get Pod IPs
+```bash
+# Get app pod IP
+kubectl get pod <app-pod-name> -n <namespace> -o wide
+
+# Get PostgreSQL pod IP
+kubectl get pod <postgresql-pod-name> -n <namespace> -o wide
+```
+
+### 4.2 Verify Service Configuration
+```bash
+# Check if service exists for PostgreSQL
+kubectl get svc -n <namespace>
+
+# Describe the PostgreSQL service
+kubectl describe svc <postgresql-service-name> -n <namespace>
+```
+
+### 4.3 Test Connection from Inside the Cluster
+```bash
+# Exec into a temporary test pod
+kubectl run test-pod --image=postgres:13 -i --rm --restart=Never \
+  -- /bin/sh -c ""pg_isready -h <postgresql-service-name> -p 5432""
+```
+
+## Step 5: Check Network Policies
+
+```bash
+# Check if network policies exist that might block traffic
+kubectl get networkpolicies -n <namespace>
+
+# If network policies exist, review them
+kubectl describe networkpolicy <policy-name> -n <namespace>
+```
+
+## Step 6: Verify DNS Resolution
+
+```bash
+# Test DNS from within the cluster
+kubectl run dns-test --image=alpine -i --rm --restart=Never \
+  -- /bin/sh -c ""nslookup <postgresql-service-name>.<namespace>.svc.cluster.local""
+
+# Or use getent
+kubectl run dns-test --image=alpine -i --rm --restart=Never \
+  -- /bin/sh -c ""getent hosts <postgresql-service-name>""
+```
+
+## Step 7: Check Application Configuration
+
+```bash
+# Check environment variables or configmaps
+kubectl get configmap <app-config> -n <namespace> -o yaml
+
+# Check secrets (for database credentials)
+kubectl get secret <db-secret> -n <namespace> -o yaml
+
+# Check if environment variables are properly set in deployment
+kubectl get deployment <app-deployment> -n <namespace> -o yaml | grep -A5 ""env:""
+```
+
+## Step 8: Verify PostgreSQL Configuration
+
+```bash
+# Check PostgreSQL listening address
+kubectl exec <postgresql-pod-name> -n <namespace> -- \
+  grep -i ""listen_addresses"" /var/lib/postgresql/data/postgresql.conf
+
+# Check pg_hba.conf for access rules
+kubectl exec <postgresql-pod-name> -n <namespace> -- \
+  cat /var/lib/postgresql/data/pg_hba.conf
+```
+
+## Step 9: Test Actual Database Connection
+
+```bash
+# From within the cluster (using postgres client in test pod)
+kubectl run pg-test --image=postgres:13 -i --rm --restart=Never \
+  -- /bin/sh -c ""PGPASSWORD=<password> psql -h <postgresql-service-name> -U <username> -d <database> -c 'SELECT 1;'""
+```
+
+## Step 10: Check Resource Limits
+
+```bash
+# Check if resource limits are causing the crash
+kubectl describe pod <app-pod-name> -n <namespace> | grep -A5 ""Limits""
+
+# Check current resource usage
+kubectl top pod <app-pod-name> -n <namespace>
+```
+
+## Step 11: Examine Init Containers (if any)
+
+```bash
+# Check if there are init containers and their status
+kubectl get pod <app-pod-name> -n <namespace> -o yaml | grep -A20 ""initContainers""
+
+# View init container logs
+kubectl logs <app-pod-name> -c <init-container-name> -n <namespace>
+```
+
+## Common Fixes
+
+### Fix 1: Correct Database Connection String
+```bash
+# Update deployment with correct connection string
+kubectl edit deployment <app-deployment> -n <namespace>
+```
+
+### Fix 2: Expose PostgreSQL Service
+```yaml
+# If service doesn't exist, create one
+apiVersion: v1
+kind: Service
+metadata:
+  name: postgresql
+  namespace: <namespace>
+spec:
+  selector:
+    app: postgresql
+  ports:
+    - protocol: TCP
+      port: 5432
+      targetPort: 5432
+```
+
+### Fix 3: Set Proper Environment Variables
+```yaml
+env:
+  - name: DB_HOST
+    value: postgresql.<namespace>.svc.cluster.local
+  - name: DB_PORT
+    value: ""5432""
+```
+
+### Fix 4: Fix Authentication
+```bash
+# Update database credentials
+kubectl create secret generic db-secret \
+  --from-literal=DB_PASSWORD=<new-password> \
+  -n <namespace> --dry-run=client -o yaml | kubectl apply -f -
+```
+
+## Verification Steps After Fix
+
+```bash
+# Wait for pod to restart
+kubectl rollout status deployment <app-deployment> -n <namespace>
+
+# Check pod status
+kubectl get pods -n <namespace>
+
+# Verify logs show successful connection
+kubectl logs <app-pod-name> -n <namespace> --tail=20
+
+# Test database connectivity from app pod
+kubectl exec <app-pod-name> -n <namespace> -- \
+  nc -zv <postgresql-service-name> 5432
+```
+
+## Troubleshooting Checklist
+
+1. ✅ PostgreSQL pod is Running and Ready
+2. ✅ PostgreSQL Service exists and endpoints are populated
+3. ✅ DNS resolution works for the service name
+4. ✅ Network policies allow traffic
+5. ✅ Database credentials are correct
+6. ✅ Connection string uses the correct service name
+7. ✅ Database user has proper",
+2026-12-12T06:43:04.073958+00:00,gemini-flash-lite,devops,complete,stop,0.16,4082,35,981,1016,0.00148025,"A `CrashLoopBackOff` state indicates that your application pod is repeatedly starting and failing. When this happens because of a database connection issue, follow this systematic debugging process.
+
+---
+
+### Step 1: Confirm the Pod Status and Logs
+First, determine exactly why the pod is crashing. Often, the error message in the logs will explicitly state `Connection Refused` or `Authentication Failed`.
+
+**Commands:**
+```bash
+# Check the status and restart count
+kubectl get pods
+
+# View the logs of the crashing pod
+kubectl logs <pod-name> --previous
+```
+*Look for:* ""Connection refused,"" ""Database not found,"" or ""Access denied."" If the logs are empty, the app might be crashing before it can output anything.
+
+---
+
+### Step 2: Verify Network Connectivity
+The most common cause for ""Connection Refused"" is the application trying to connect to the wrong address or the PostgreSQL service not being reachable.
+
+**1. Check if the PostgreSQL Service exists:**
+```bash
+kubectl get svc
+```
+Ensure the name matches the host defined in your application’s environment variables (e.g., `DB_HOST=postgres-service`).
+
+**2. Test connectivity from inside the cluster:**
+Spin up a temporary ephemeral container (or a busybox pod) to see if you can reach the database service from the same namespace.
+
+```bash
+# Use a temporary pod to test the connection
+kubectl run busybox --rm -it --image=busybox --restart=Never -- sh
+
+# Inside the shell, try to ping the service or use nc (netcat)
+nc -zv <postgres-service-name> 5432
+```
+*If this fails:* Your Kubernetes Service, Endpoints, or NetworkPolicy are misconfigured. Check that your PostgreSQL pod has the correct **labels** that match your Service **selectors**.
+
+---
+
+### Step 3: Inspect Environment Variables
+The application likely pulls database credentials from a `ConfigMap` or `Secret`. Ensure these are injected correctly.
+
+**Check the environment variables in the pod:**
+```bash
+kubectl describe pod <pod-name>
+```
+Scroll to the `Environment` section. Verify:
+*   **DB_HOST:** Is it the exact name of the Service?
+*   **DB_PORT:** Is it `5432`?
+*   **DB_USER/PASSWORD:** Do these match what is configured in the PostgreSQL pod?
+
+---
+
+### Step 4: Verify PostgreSQL Readiness
+Sometimes the App container starts faster than the Database container, and the App crashes because it gives up on the connection too quickly.
+
+**1. Check if the PostgreSQL pod is actually ""Ready"":**
+```bash
+kubectl get pods
+```
+Ensure the PostgreSQL pod status is `1/1` (Running), not `0/1` (waiting/initializing).
+
+**2. Check PostgreSQL logs for startup errors:**
+```bash
+kubectl logs <postgresql-pod-name>
+```
+*Look for:* ""Database system is ready to accept connections."" If the DB is stuck in a loop trying to initialize storage or permissions, your app will never connect.
+
+---
+
+### Step 5: Check NetworkPolicies
+If you have `NetworkPolicy` objects defined in your cluster, they might be blocking traffic between the application namespace and the database namespace.
+
+**Check for policies:**
+```bash
+kubectl get networkpolicy
+```
+If policies exist, ensure there is an ""allow"" rule that permits ingress traffic on port `5432` from the application pod labels to the PostgreSQL pod labels.
+
+---
+
+### Step 6: Fix and Validate
+After identifying the issue:
+1.  **If the connection string is wrong:** Update your `Deployment` YAML or `ConfigMap` and apply it: `kubectl apply -f deployment.yaml`.
+2.  **If the DB is not ready:** Implement an `initContainer` in your application deployment that waits for the database to be ready before starting the app.
+
+**Example InitContainer (add to your deployment.yaml):**
+```yaml
+initContainers:
+  - name: wait-for-db
+    image: busybox
+    command: ['sh', '-c', 'until nc -zv postgres-service 5432; do echo waiting for db; sleep 2; done;']
+```
+
+**Final Verification:**
+Once the fix is applied, Kubernetes will automatically restart the pod. Watch it reach `Running` state:
+```bash
+kubectl get pods -w
+```
+If it remains `Running` without switching back to `CrashLoopBackOff`, the connection has been successfully established.",
+2026-12-12T06:43:04.261249+00:00,gpt-mini,coding,complete,stop,0.19,3244,31,792,823,0.00358725,"```python
+#!/usr/bin/env python3
+""""""
+TCP Port Checker (standard library only)
+
+Checks whether a TCP port is open on a given host.
+
+Usage examples:
+  python port_check.py example.com 80
+  python port_check.py 192.168.1.1 22 --timeout 1.5
+  python port_check.py localhost 8080
+""""""
+
+import argparse
+import socket
+import sys
+from typing import Tuple
+
+
+def validate_port(port_str: str) -> int:
+    """"""Validate and convert a port string to an integer in the range 1-65535.""""""
+    try:
+        port = int(port_str)
+    except ValueError:
+        raise argparse.ArgumentTypeError(f""Invalid port '{port_str}': must be an integer."")
+
+    if not (1 <= port <= 65535):
+        raise argparse.ArgumentTypeError(""Port must be between 1 and 65535."")
+    return port
+
+
+def check_tcp_port(host: str, port: int, timeout: float) -> Tuple[bool, str]:
+    """"""
+    Try to connect to host:port over TCP.
+
+    Returns:
+        (is_open, message)
+    """"""
+    try:
+        # getaddrinfo supports IPv4/IPv6 and hostname resolution
+        addr_info = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
+
+        last_error = None
+        for family, socktype, proto, _, sockaddr in addr_info:
+            try:
+                with socket.socket(family, socktype, proto) as sock:
+                    sock.settimeout(timeout)
+                    result = sock.connect_ex(sockaddr)
+
+                    if result == 0:
+                        return True, f""{host}:{port} is open""
+                    last_error = result
+            except socket.timeout:
+                last_error = ""timed out""
+            except OSError as e:
+                last_error = e
+
+        return False, f""{host}:{port} is closed or unreachable ({last_error})""
+
+    except socket.gaierror as e:
+        return False, f""Failed to resolve host '{host}': {e}""
+    except Exception as e:
+        return False, f""Unexpected error: {e}""
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(
+        description=""Check whether a TCP port is open on a remote host.""
+    )
+    parser.add_argument(""host"", help=""Hostname or IP address to check"")
+    parser.add_argument(""port"", type=validate_port, help=""TCP port number (1-65535)"")
+    parser.add_argument(
+        ""--timeout"",
+        type=float,
+        default=2.0,
+        help=""Connection timeout in seconds (default: 2.0)"",
+    )
+
+    args = parser.parse_args()
+
+    if args.timeout <= 0:
+        print(""Error: --timeout must be greater than 0."", file=sys.stderr)
+        return 2
+
+    is_open, message = check_tcp_port(args.host, args.port, args.timeout)
+    print(message)
+    return 0 if is_open else 1
+
+
+if __name__ == ""__main__"":
+    raise SystemExit(main())
+```
+
+### How it works
+- Validates the port is an integer between `1` and `65535`.
+- Resolves the host using `socket.getaddrinfo()` so it works with IPv4 and IPv6.
+- Tries to connect with a configurable timeout.
+- Returns exit code `0` if open, `1` if closed/unreachable, and `2` for invalid usage.
+
+### Usage example
+```bash
+python port_check.py example.com 443
+python port_check.py localhost 22 --timeout 1
+```
+
+If you want, I can also provide:
+- a version that checks multiple ports,
+- a Windows-friendly `.exe` packaging note,
+- or a threaded scanner for a range of ports.",
+2026-12-12T06:43:04.434701+00:00,gpt-mini,devops,truncated,length,0.17,6140,40,1600,1640,0.00723,"Here’s a practical step-by-step way to troubleshoot a Kubernetes app in `CrashLoopBackOff` when it can’t connect to PostgreSQL in another pod.
+
+---
+
+## 1. Confirm the failing pod and its status
+
+Start by identifying the pod and checking the reason for restart loops.
+
+```bash
+kubectl get pods -n <namespace>
+```
+
+Look for:
+
+- `CrashLoopBackOff`
+- high `RESTARTS`
+
+Then inspect the pod:
+
+```bash
+kubectl describe pod <app-pod-name> -n <namespace>
+```
+
+Check for:
+
+- Events at the bottom
+- Exit codes
+- Readiness/liveness probe failures
+- Image pull issues
+- Environment variables
+
+---
+
+## 2. Check the application logs
+
+If the app starts and crashes, the logs often show the exact connection error.
+
+```bash
+kubectl logs <app-pod-name> -n <namespace>
+```
+
+If the container restarts quickly, also check the previous crash:
+
+```bash
+kubectl logs <app-pod-name> -n <namespace> --previous
+```
+
+Look for errors such as:
+
+- `connection refused`
+- `timeout`
+- `could not translate host name`
+- `password authentication failed`
+- `no route to host`
+
+---
+
+## 3. Verify the PostgreSQL pod is running
+
+Check the database pod status:
+
+```bash
+kubectl get pods -n <namespace> -l app=postgres
+```
+
+Or list all pods:
+
+```bash
+kubectl get pods -n <namespace>
+```
+
+Then inspect the PostgreSQL pod:
+
+```bash
+kubectl describe pod <postgres-pod-name> -n <namespace>
+kubectl logs <postgres-pod-name> -n <namespace>
+```
+
+Verify:
+
+- Pod is `Running`
+- No restart loops
+- PostgreSQL started successfully
+- No crash or initialization errors
+
+---
+
+## 4. Check the PostgreSQL Service
+
+Usually the app should connect to PostgreSQL through a Kubernetes Service, not directly to the pod IP.
+
+```bash
+kubectl get svc -n <namespace>
+```
+
+Confirm there is a Service for PostgreSQL, for example:
+
+```bash
+kubectl get svc postgres -n <namespace>
+```
+
+Check:
+
+- Service name
+- ClusterIP
+- Port mapping
+- Selector labels
+
+Describe it:
+
+```bash
+kubectl describe svc postgres -n <namespace>
+```
+
+Make sure the Service selector matches the PostgreSQL pod labels.
+
+---
+
+## 5. Verify Endpoints exist for the PostgreSQL Service
+
+A Service without endpoints means it has no matching running pods.
+
+```bash
+kubectl get endpoints postgres -n <namespace>
+```
+
+Or:
+
+```bash
+kubectl describe endpoints postgres -n <namespace>
+```
+
+You should see one or more IPs listed. If the endpoints are empty:
+
+- The Service selector may be wrong
+- The PostgreSQL pod labels may not match
+- The PostgreSQL pod may not be Ready
+
+---
+
+## 6. Confirm the app is using the correct host, port, username, and password
+
+Inspect the app deployment/environment variables:
+
+```bash
+kubectl get deployment <app-deployment-name> -n <namespace> -o yaml
+```
+
+Or get just env vars from the pod:
+
+```bash
+kubectl exec -n <namespace> <app-pod-name> -- printenv
+```
+
+Check for variables like:
+
+- `DB_HOST`
+- `DB_PORT`
+- `DB_NAME`
+- `DB_USER`
+- `DB_PASSWORD`
+
+Important:
+- `DB_HOST` should usually be the Service name, e.g. `postgres`
+- Not the pod name or `localhost`
+- `localhost` inside the app pod means the app pod itself, not the PostgreSQL pod
+
+---
+
+## 7. Test DNS resolution from the app pod
+
+If the app container stays up long enough, enter the pod and test name resolution.
+
+```bash
+kubectl exec -it <app-pod-name> -n <namespace> -- sh
+```
+
+Inside the pod, test:
+
+```sh
+nslookup postgres
+```
+
+or:
+
+```sh
+getent hosts postgres
+```
+
+If DNS fails:
+- Service name may be wrong
+- Pod may be in a different namespace
+- DNS may be broken in the cluster
+
+If PostgreSQL is in another namespace, use the full service name:
+
+```text
+postgres.<namespace>.svc.cluster.local
+```
+
+---
+
+## 8. Test network connectivity to PostgreSQL from the app pod
+
+From the app pod or a temporary debug pod, test the database port.
+
+### Option A: Use the app pod
+If tools exist in the image:
+
+```bash
+kubectl exec -it <app-pod-name> -n <namespace> -- sh
+```
+
+Then:
+
+```sh
+nc -zv postgres 5432
+```
+
+or:
+
+```sh
+telnet postgres 5432
+```
+
+If `nc` or `telnet` is missing, use a debug pod.
+
+### Option B: Create a temporary debug pod
+
+```bash
+kubectl run debug --rm -it --image=busybox -n <namespace> -- sh
+```
+
+Then inside:
+
+```sh
+nslookup postgres
+nc -zv postgres 5432
+```
+
+If the connection fails:
+- NetworkPolicy may be blocking traffic
+- Service may not have endpoints
+- PostgreSQL may not be listening on 5432
+- There may be a namespace or label mismatch
+
+---
+
+## 9. Check PostgreSQL is actually listening on the expected port
+
+Enter the PostgreSQL pod:
+
+```bash
+kubectl exec -it <postgres-pod-name> -n <namespace> -- sh
+```
+
+Then verify the process/port:
+
+```sh
+ss -lntp
+```
+
+or:
+
+```sh
+netstat -lntp
+```
+
+You should see PostgreSQL listening on `0.0.0.0:5432` or the pod IP on port 5432.
+
+Also verify PostgreSQL accepts connections:
+
+```sh
+psql -U <user> -d <db>
+```
+
+If `psql` works locally in the PostgreSQL pod but not from the app pod, the issue is likely networking, service, or auth configuration.
+
+---
+
+## 10. Verify PostgreSQL credentials and database setup
+
+A frequent cause of crash loops is bad credentials or missing database/user.
+
+Check PostgreSQL logs:
+
+```bash
+kubectl logs <postgres-pod-name> -n <namespace>
+```
+
+Look for:
+- authentication errors
+- database not found
+- user not found
+- permission denied
+
+If you have access, test login from a debug pod using `psql`:
+
+```bash
+kubectl run psql-client --rm -it --image=postgres:16 -n <namespace> -- bash
+```
+
+Then:
+
+```bash
+psql -h postgres -U <user> -d <db> -p 5432
+```
+
+If it prompts and connects, credentials are valid.
+
+---
+
+## 11. Check for NetworkPolicies
+
+If your cluster uses NetworkPolicy, traffic may be blocked even if Service and DNS are correct.
+
+List policies:
+
+```bash
+kubectl get networkpolicy -n <namespace>
+```
+
+Inspect them:
+
+```bash
+kubectl describe networkpolicy <policy-name> -n <namespace>
+```
+
+Make sure the policy allows traffic:
+- from the app pod
+- to the PostgreSQL pod
+- on TCP port 5432
+
+---
+
+## 12. Review readiness and liveness probes
+
+Sometimes the app is actually fine but failing probes because it cannot connect to PostgreSQL fast enough.
+
+Check the deployment:
+
+```bash
+kubectl get deployment <app-deployment-name> -n <namespace> -o yaml
+",
