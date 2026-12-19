@@ -4,7 +4,7 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <meta name="theme-color" content="#0b1020">
-    <title>AI Model Router | Dashboard</title>
+    <title>AI Model Router | Personal Assistant</title>
     <link rel="stylesheet" href="/static/style.css">
 </head>
 <body>
@@ -20,8 +20,13 @@
             </div>
 
             <nav class="navigation">
-                <p class="nav-label">WORKSPACE</p>
-                <button class="nav-item active" data-page="overview">
+                <p class="nav-label">ASSISTANT</p>
+                <button class="nav-item active" data-page="chat">
+                    <span>✧</span> Chat
+                </button>
+
+                <p class="nav-label">CONTROL CENTER</p>
+                <button class="nav-item" data-page="overview">
                     <span>◫</span> Overview
                 </button>
                 <button class="nav-item" data-page="models">
@@ -65,7 +70,60 @@
                 </div>
             </header>
 
-            <section id="overview-page" class="page active">
+            <section id="chat-page" class="page active">
+                <div class="chat-workspace">
+                    <aside class="chat-history">
+                        <div class="chat-history-header">
+                            <div class="chat-history-heading">
+                                <div>
+                                    <h3>Conversations</h3>
+                                    <p>Your recent chats will appear here.</p>
+                                </div>
+                                <button id="new-chat-button" class="button primary" type="button">
+                                    + New Chat
+                                </button>
+                            </div>
+                        </div>
+                        <div id="conversation-list" class="conversation-list">
+                            <div class="empty-state">
+                                Connect to the assistant to load your conversations.
+                            </div>
+                        </div>
+                    </aside>
+
+                    <div class="chat-main">
+                        <div id="chat-messages" class="chat-messages">
+                            <div class="chat-welcome">
+                                <div class="chat-welcome-icon">✧</div>
+                                <h2>How can I help you today?</h2>
+                                <p>
+                                    Ask a question, explore an idea, or work on a project.
+                                    Your assistant will automatically select a suitable model.
+                                </p>
+                            </div>
+                        </div>
+
+                        <div class="chat-composer-area">
+                            <div class="chat-composer">
+                                <textarea
+                                    id="chat-input"
+                                    rows="1"
+                                    placeholder="Message your assistant..."
+                                    disabled
+                                ></textarea>
+                                <button id="send-message" class="button primary" disabled>
+                                    Send
+                                </button>
+                            </div>
+                            <p id="chat-disclaimer" class="chat-disclaimer">
+                                Connect to the Router API before starting a conversation.
+                            </p>
+                        </div>
+                    </div>
+                </div>
+            </section>
+
+            <section id="overview-page" class="page">
                 <div class="welcome-row">
                     <div>
                         <h3>Router Overview</h3>
@@ -264,7 +322,7 @@
                    autocomplete="off">
 
             <p class="security-note">
-                Your key is held in browser memory only and is not saved to local storage.
+                Your key is kept in this browser tab's session and cleared when the tab session ends.
             </p>
 
             <p id="connect-error" class="error-message"></p>

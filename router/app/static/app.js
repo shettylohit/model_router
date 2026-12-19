@@ -13,6 +13,8 @@ const state = {
     allocations: [],
     usage: [],
     activities: [],
+    conversations: [],
+    activeConversationId: null,
     connected: false
 };
 
@@ -101,7 +103,22 @@ async function connectToAPI(key) {
         state.activities = activity.activities || [];
 
         renderDashboard();
+        sessionStorage.setItem("routerApiKey", state.apiKey);
         setConnectionStatus(true, "Connected");
+
+        try {
+            await loadConversations(true);
+        } catch (chatError) {
+            console.error("Conversation history failed to load:", chatError);
+            $("conversation-list").innerHTML = `
+                <div class="empty-state">
+                    Unable to load conversations.
+                    <button id="retry-conversations" class="button secondary" type="button">
+                        Retry
+                    </button>
+                </div>`;
+            setChatComposerEnabled(false);
+        }
 
         $("last-updated").textContent =
             "Updated " + new Date().toLocaleTimeString();
@@ -113,6 +130,7 @@ async function connectToAPI(key) {
         return true;
     } catch (error) {
         state.apiKey = "";
+        sessionStorage.removeItem("routerApiKey");
         state.connected = false;
         setConnectionStatus(false, "Not connected");
         throw error;
@@ -426,6 +444,433 @@ function renderActivity(activities) {
     `).join("");
 }
 
+
+async function chatApiRequest(path, method = "GET", body = null) {
+    const options = {
+        method,
+        headers: {
+            "Authorization": `Bearer ${state.apiKey}`,
+            "Accept": "application/json"
+        },
+        cache: "no-store"
+    };
+
+    if (body !== null) {
+        options.headers["Content-Type"] = "application/json";
+        options.body = JSON.stringify(body);
+    }
+
+    const response = await fetch(path, options);
+
+    if (response.status === 401) {
+        throw new Error("Authentication failed. Please reconnect the Router API.");
+    }
+
+    if (!response.ok) {
+        const detail = await response.text();
+        throw new Error(`Chat API request failed (${response.status}): ${detail.slice(0, 250)}`);
+    }
+
+    return response.json();
+}
+
+function setChatComposerEnabled(enabled) {
+    $("chat-input").disabled = !enabled;
+    $("send-message").disabled = !enabled;
+    $("chat-disclaimer").textContent = enabled
+        ? "Your assistant automatically selects a suitable model for each request."
+        : "Connect to the Router API and select or create a conversation.";
+}
+
+function renderConversations() {
+    const container = $("conversation-list");
+
+    if (!state.conversations.length) {
+        container.innerHTML = `
+            <div class="empty-state">
+                No conversations yet. Select New Chat to get started.
+            </div>`;
+        return;
+    }
+
+    container.innerHTML = state.conversations.map((conversation) => {
+        const active = conversation.id === state.activeConversationId;
+
+        return `
+            <div class="conversation-item ${active ? "active" : ""}"
+                 data-conversation-id="${escapeHTML(conversation.id)}">
+                <button class="conversation-select" type="button"
+                        data-action="select"
+                        title="${escapeHTML(conversation.title)}">
+                    <span class="conversation-title">${escapeHTML(conversation.title || "New chat")}</span>
+                    <span class="conversation-meta">${formatNumber(conversation.message_count || 0)} messages</span>
+                </button>
+                <div class="conversation-actions">
+                    <button type="button" data-action="rename" title="Rename conversation">✎</button>
+                    <button type="button" data-action="delete" title="Delete conversation">×</button>
+                </div>
+            </div>`;
+    }).join("");
+}
+
+async function loadConversations(selectFirst = true) {
+    const data = await chatApiRequest("/v1/conversations?limit=100");
+    state.conversations = data.conversations || [];
+
+    renderConversations();
+
+    if (state.activeConversationId &&
+        !state.conversations.some(c => c.id === state.activeConversationId)) {
+        state.activeConversationId = null;
+    }
+
+    if (state.activeConversationId) {
+        await selectConversation(state.activeConversationId);
+    } else if (selectFirst && state.conversations.length) {
+        await selectConversation(state.conversations[0].id);
+    } else {
+        $("chat-messages").innerHTML = `
+            <div class="chat-welcome">
+                <div class="chat-welcome-icon">✧</div>
+                <h2>How can I help you today?</h2>
+                <p>Start a new conversation or select one from your history.</p>
+            </div>`;
+        setChatComposerEnabled(false);
+    }
+
+    renderConversations();
+}
+
+function renderConversationMessages(messages) {
+    const container = $("chat-messages");
+
+    if (!messages.length) {
+        container.innerHTML = `
+            <div class="chat-welcome">
+                <div class="chat-welcome-icon">✧</div>
+                <h2>How can I help you today?</h2>
+                <p>Ask a question, explore an idea, or work on a project.</p>
+            </div>`;
+        return;
+    }
+
+    container.innerHTML = messages.map((message) => `
+        <article class="chat-message ${message.role === "user" ? "user" : "assistant"}">
+            <div class="chat-message-role">${message.role === "user" ? "You" : "Assistant"}</div>
+            <div class="chat-message-content">${escapeHTML(message.content).replace(/\n/g, "<br>")}</div>
+            ${message.model ? `<div class="chat-message-model">${escapeHTML(message.model)}</div>` : ""}
+        </article>
+    `).join("");
+
+    container.scrollTop = container.scrollHeight;
+}
+
+async function selectConversation(conversationId) {
+    const data = await chatApiRequest(
+        `/v1/conversations/${encodeURIComponent(conversationId)}`
+    );
+
+    state.activeConversationId = conversationId;
+    renderConversationMessages(data.messages || []);
+    renderConversations();
+    setChatComposerEnabled(true);
+}
+
+
+function appendChatMessage(role, content = "", model = "") {
+    const container = $("chat-messages");
+    const article = document.createElement("article");
+
+    article.className = `chat-message ${role === "user" ? "user" : "assistant"}`;
+
+    const roleElement = document.createElement("div");
+    roleElement.className = "chat-message-role";
+    roleElement.textContent = role === "user" ? "You" : "Assistant";
+
+    const contentElement = document.createElement("div");
+    contentElement.className = "chat-message-content";
+    contentElement.innerHTML = escapeHTML(content).replace(/\n/g, "<br>");
+
+    article.append(roleElement, contentElement);
+
+    let modelElement = null;
+
+    if (model) {
+        modelElement = document.createElement("div");
+        modelElement.className = "chat-message-model";
+        modelElement.textContent = model;
+        article.appendChild(modelElement);
+    }
+
+    container.appendChild(article);
+    container.scrollTop = container.scrollHeight;
+
+    return { article, contentElement, modelElement };
+}
+
+
+async function sendChatMessage() {
+    const input = $("chat-input");
+    const sendButton = $("send-message");
+    const content = input.value.trim();
+
+    if (!content || !state.apiKey || !state.activeConversationId) {
+        return;
+    }
+
+    if (sendChatMessage.inProgress) {
+        return;
+    }
+
+    sendChatMessage.inProgress = true;
+
+    input.value = "";
+    input.disabled = true;
+    sendButton.disabled = true;
+    sendButton.textContent = "Sending...";
+
+    // Show the user's message immediately.
+    appendChatMessage("user", content);
+
+    const assistantMessage = appendChatMessage("assistant", "");
+    assistantMessage.contentElement.textContent = "Thinking...";
+
+    let assistantContent = "";
+    let completed = false;
+
+    try {
+        const response = await fetch("/v1/chat/completions", {
+            method: "POST",
+            headers: {
+                "Authorization": `Bearer ${state.apiKey}`,
+                "Content-Type": "application/json",
+                "Accept": "text/event-stream"
+            },
+            body: JSON.stringify({
+                model: "auto",
+                stream: true,
+                conversation_id: state.activeConversationId,
+                messages: [
+                    { role: "user", content }
+                ]
+            }),
+            cache: "no-store"
+        });
+
+        if (!response.ok) {
+            const detail = await response.text();
+            throw new Error(
+                `Chat request failed (${response.status}): ${detail.slice(0, 400)}`
+            );
+        }
+
+        if (!response.body) {
+            throw new Error("The browser does not support response streaming.");
+        }
+
+        const selectedModel = response.headers.get("X-Router-Model");
+
+        if (selectedModel) {
+            assistantMessage.modelElement = document.createElement("div");
+            assistantMessage.modelElement.className = "chat-message-model";
+            assistantMessage.modelElement.textContent = selectedModel;
+            assistantMessage.article.appendChild(assistantMessage.modelElement);
+        }
+
+        const reader = response.body.getReader();
+        const decoder = new TextDecoder();
+        let buffer = "";
+
+        function processSSEEvent(eventText) {
+            const dataLines = eventText
+                .split(/\r?\n/)
+                .filter(line => line.startsWith("data:"))
+                .map(line => line.slice(5).trim());
+
+            if (!dataLines.length) return;
+
+            const raw = dataLines.join("\n");
+
+            if (raw === "[DONE]") {
+                completed = true;
+                return;
+            }
+
+            let chunk;
+
+            try {
+                chunk = JSON.parse(raw);
+            } catch (error) {
+                throw new Error("Invalid streaming response received from the server.");
+            }
+
+            if (chunk.error) {
+                throw new Error(
+                    chunk.error.message || "The assistant stream returned an error."
+                );
+            }
+
+            const delta = chunk.choices?.[0]?.delta;
+            const text = delta?.content;
+
+            if (typeof text === "string" && text.length) {
+                assistantContent += text;
+                assistantMessage.contentElement.innerHTML =
+                    escapeHTML(assistantContent).replace(/\n/g, "<br>");
+
+                $("chat-messages").scrollTop =
+                    $("chat-messages").scrollHeight;
+            }
+        }
+
+        while (true) {
+            const { value, done } = await reader.read();
+
+            if (done) break;
+
+            buffer += decoder.decode(value, { stream: true });
+
+            const events = buffer.split(/\r?\n\r?\n/);
+            buffer = events.pop() || "";
+
+            for (const eventText of events) {
+                processSSEEvent(eventText);
+            }
+        }
+
+        buffer += decoder.decode();
+
+        if (buffer.trim()) {
+            processSSEEvent(buffer);
+        }
+
+        if (!completed) {
+            throw new Error("The response stream ended before completion.");
+        }
+
+        if (!assistantContent.trim()) {
+            throw new Error("The assistant returned an empty response.");
+        }
+
+        // Reload the saved conversation only after successful completion.
+        await loadConversations(false);
+
+    } catch (error) {
+        console.error("Chat streaming failed:", error);
+
+        // Reload persisted messages. The backend saves the user message
+        // before streaming, but does not save incomplete assistant answers.
+        try {
+            await loadConversations(false);
+        } catch (reloadError) {
+            console.error("Conversation reload failed:", reloadError);
+        }
+
+        // Remove the temporary assistant response so partial output is
+        // never mistaken for a completed answer.
+        assistantMessage.article.remove();
+
+        appendChatMessage(
+            "assistant",
+            `Unable to complete the response: ${error.message}`
+        );
+
+    } finally {
+        sendChatMessage.inProgress = false;
+
+        input.disabled = !state.connected || !state.activeConversationId;
+        sendButton.disabled = input.disabled;
+        sendButton.textContent = "Send";
+
+        if (!input.disabled) {
+            input.focus();
+        }
+    }
+}
+
+
+async function createConversation() {
+    const data = await chatApiRequest(
+        "/v1/conversations",
+        "POST",
+        { title: "New chat" }
+    );
+
+    state.activeConversationId = data.id;
+    await loadConversations(false);
+    await selectConversation(data.id);
+    $("chat-input").focus();
+}
+
+async function renameConversation(conversationId) {
+    const conversation = state.conversations.find(c => c.id === conversationId);
+    if (!conversation) return;
+
+    const title = window.prompt("Enter a new conversation title:", conversation.title);
+    if (title === null) return;
+
+    const cleanTitle = title.trim();
+    if (!cleanTitle) {
+        window.alert("Conversation title cannot be empty.");
+        return;
+    }
+
+    await chatApiRequest(
+        `/v1/conversations/${encodeURIComponent(conversationId)}`,
+        "PATCH",
+        { title: cleanTitle }
+    );
+
+    await loadConversations(false);
+}
+
+async function deleteConversation(conversationId) {
+    const conversation = state.conversations.find(c => c.id === conversationId);
+    if (!conversation) return;
+
+    if (!window.confirm(`Delete "${conversation.title}"? This cannot be undone.`)) {
+        return;
+    }
+
+    await chatApiRequest(
+        `/v1/conversations/${encodeURIComponent(conversationId)}`,
+        "DELETE"
+    );
+
+    if (state.activeConversationId === conversationId) {
+        state.activeConversationId = null;
+    }
+
+    await loadConversations(true);
+}
+
+function handleConversationListClick(event) {
+    const button = event.target.closest("[data-action]");
+    if (!button) return;
+
+    const item = button.closest("[data-conversation-id]");
+    if (!item) return;
+
+    const conversationId = item.dataset.conversationId;
+    const action = button.dataset.action;
+
+    if (sendChatMessage.inProgress && action === "select") {
+        window.alert("Please wait for the current response to finish.");
+        return;
+    }
+
+    const actions = {
+        select: () => selectConversation(conversationId),
+        rename: () => renameConversation(conversationId),
+        delete: () => deleteConversation(conversationId)
+    };
+
+    Promise.resolve(actions[action]?.()).catch(error => {
+        window.alert(error.message);
+        console.error("Conversation action failed:", error);
+    });
+}
+
 function showPage(pageName) {
     document.querySelectorAll(".page").forEach((page) => {
         page.classList.remove("active");
@@ -442,6 +887,7 @@ function showPage(pageName) {
     if (page) page.classList.add("active");
 
     const titles = {
+        chat: "Personal Assistant",
         overview: "Dashboard Overview",
         models: "Configured Models",
         allocations: "Model Allocations",
@@ -493,6 +939,7 @@ async function refreshDashboard() {
         setConnectionStatus(true, "Connected");
     } catch (error) {
         state.apiKey = "";
+        sessionStorage.removeItem("routerApiKey");
         setConnectionStatus(false, "Disconnected");
         openConnectModal();
         $("connect-error").textContent = error.message;
@@ -505,6 +952,44 @@ document.querySelectorAll(".nav-item").forEach((button) => {
     button.addEventListener("click", () => {
         showPage(button.dataset.page);
     });
+});
+
+
+$("send-message").addEventListener("click", () => {
+    sendChatMessage().catch(error => {
+        console.error("Unexpected chat send error:", error);
+    });
+});
+
+$("chat-input").addEventListener("keydown", (event) => {
+    if (event.key === "Enter" && !event.shiftKey) {
+        event.preventDefault();
+
+        sendChatMessage().catch(error => {
+            console.error("Unexpected chat send error:", error);
+        });
+    }
+});
+
+
+$("new-chat-button").addEventListener("click", async () => {
+    try {
+        await createConversation();
+    } catch (error) {
+        window.alert(error.message);
+        console.error("Create conversation failed:", error);
+    }
+});
+
+$("conversation-list").addEventListener("click", (event) => {
+    if (event.target.closest("#retry-conversations")) {
+        loadConversations(true).catch(error => {
+            console.error("Conversation retry failed:", error);
+        });
+        return;
+    }
+
+    handleConversationListClick(event);
 });
 
 $("connect-button").addEventListener("click", openConnectModal);
@@ -544,4 +1029,23 @@ $("connect-modal").addEventListener("click", (event) => {
     }
 });
 
-showPage("overview");
+showPage("chat");
+
+
+// Restore the API connection after a page refresh within this browser tab.
+async function restoreSession() {
+    const savedKey = sessionStorage.getItem("routerApiKey");
+
+    if (!savedKey) {
+        return;
+    }
+
+    try {
+        await connectToAPI(savedKey);
+    } catch (error) {
+        console.warn("Saved Router API session could not be restored:", error.message);
+        sessionStorage.removeItem("routerApiKey");
+    }
+}
+
+restoreSession();
