@@ -517,21 +517,25 @@ async def stream_chat_completion(
     *, payload, request_id, conversation_id, candidates, task, mode,
     classification, completion_budget, client_specified_budget,
 ):
-    """Reserve, pre-connect, then stream one model; fallback only pre-stream."""
+    """Stream a model response and retry completed truncations on that model."""
     attempts = []
     attempt_number = 0
 
     for model in candidates:
         attempt_number += 1
+        current_budget = completion_budget
+        retry_count = 0
+
         attempt_payload = dict(payload)
         if attempt_payload.get("max_completion_tokens") is not None:
-            attempt_payload["max_completion_tokens"] = completion_budget
+            attempt_payload["max_completion_tokens"] = current_budget
         else:
-            attempt_payload["max_tokens"] = completion_budget
+            attempt_payload["max_tokens"] = current_budget
 
         reserved_tokens = estimate_reservation_tokens(
-            attempt_payload, completion_budget
+            attempt_payload, current_budget
         )
+
         try:
             reservation = reserve_quota(
                 request_id, model, reserved_tokens, MIN_REMAINING_PERCENT
@@ -543,19 +547,26 @@ async def stream_chat_completion(
             reason = "Insufficient available quota or no linked allocation"
 
         if not reservation:
-            attempts.append({"model": model, "status": "skipped", "reason": reason})
-            _record_stream_attempt(request_id, model, attempt_number, "skipped", reason[:300])
+            attempts.append({
+                "model": model,
+                "status": "skipped",
+                "reason": reason,
+            })
+            _record_stream_attempt(
+                request_id, model, attempt_number, "skipped", reason[:300]
+            )
             continue
 
         client = httpx.AsyncClient(timeout=TIMEOUT)
         started = time.perf_counter()
+
         try:
-            upstream = await open_streaming_model(client, model, attempt_payload)
+            upstream = await open_streaming_model(
+                client, model, attempt_payload
+            )
         except Exception as error:
             elapsed_ms = int((time.perf_counter() - started) * 1000)
             try:
-                # A failed connection can have ambiguous provider-side execution;
-                # conservatively settle the reservation rather than assuming zero use.
                 finalize_reservation(
                     reservation["reservation_id"], request_id, model, task,
                     {}, None, elapsed_ms, status="failed",
@@ -564,16 +575,29 @@ async def stream_chat_completion(
                 await client.aclose()
                 raise HTTPException(
                     status_code=500,
-                    detail=f"Streaming failure could not be accounted for: {db_error}",
+                    detail=(
+                        "Streaming failure could not be accounted for: "
+                        f"{db_error}"
+                    ),
                 )
-            attempts.append({"model": model, "status": "failed", "error": str(error)[:300]})
-            _record_stream_attempt(request_id, model, attempt_number, "failed", str(error)[:300])
+
+            attempts.append({
+                "model": model,
+                "status": "failed",
+                "error": str(error)[:300],
+            })
+            _record_stream_attempt(
+                request_id, model, attempt_number, "failed", str(error)[:300]
+            )
             await client.aclose()
             continue
 
         headers = {
             "X-Router-Request-ID": request_id,
-            **({"X-Router-Conversation-ID": str(conversation_id)} if conversation_id else {}),
+            **(
+                {"X-Router-Conversation-ID": str(conversation_id)}
+                if conversation_id else {}
+            ),
             "X-Router-Completion-Budget": str(completion_budget),
             "X-Router-Attempt-Count": str(attempt_number),
             "X-Router-Same-Model-Retries": "0",
@@ -589,145 +613,367 @@ async def stream_chat_completion(
         }
 
         async def event_generator():
-            usage_data = {}
-            reported_cost = None
-            assistant_parts = []
-            finish_reason = None
-            saw_done = False
-            provider_error = None
-            accounting_done = False
-            final_status = "interrupted"
+            nonlocal upstream, client, reservation, started
+            nonlocal attempt_number, current_budget, retry_count
 
-            def settle(status):
-                nonlocal accounting_done
-                if accounting_done:
-                    return
-                elapsed_ms = int((time.perf_counter() - started) * 1000)
-                finalize_reservation(
-                    reservation["reservation_id"], request_id, model, task,
-                    usage_data, reported_cost, elapsed_ms, status=status,
-                )
-                accounting_done = True
+            pending_reset_event = None
 
-            try:
-                async for line in upstream.aiter_lines():
-                    if not line:
-                        continue
-                    if not line.startswith("data:"):
-                        continue
-                    raw = line[5:].strip()
-                    if raw == "[DONE]":
-                        saw_done = True
-                        break
+            while True:
+                # Capture resources belonging to this attempt. A retry may
+                # replace upstream/client before the finally block executes.
+                attempt_upstream = upstream
+                attempt_client = client
+
+                usage_data = {}
+                reported_cost = None
+                assistant_parts = []
+                finish_reason = None
+                saw_done = False
+                provider_error = None
+                accounting_done = False
+
+                def settle(status):
+                    nonlocal accounting_done
+                    if accounting_done:
+                        return
+
+                    elapsed_ms = int((time.perf_counter() - started) * 1000)
+                    finalize_reservation(
+                        reservation["reservation_id"],
+                        request_id,
+                        model,
+                        task,
+                        usage_data,
+                        reported_cost,
+                        elapsed_ms,
+                        status=status,
+                    )
+                    accounting_done = True
+
+                final_status = "interrupted"
+
+                try:
+                    # Emit reset under the new attempt's cleanup handler.
+                    if pending_reset_event is not None:
+                        yield f"data: {json.dumps(pending_reset_event)}\n\n"
+                        pending_reset_event = None
+
+                    async for line in upstream.aiter_lines():
+                        if not line or not line.startswith("data:"):
+                            continue
+
+                        raw = line[5:].strip()
+
+                        if raw == "[DONE]":
+                            saw_done = True
+                            break
+
+                        try:
+                            chunk = json.loads(raw)
+                        except json.JSONDecodeError:
+                            continue
+
+                        if chunk.get("usage"):
+                            usage_data = chunk["usage"]
+
+                        if chunk.get("error"):
+                            provider_error = str(chunk["error"])[:500]
+
+                        choices = chunk.get("choices") or []
+                        if choices:
+                            choice = choices[0]
+                            if choice.get("finish_reason") is not None:
+                                finish_reason = choice["finish_reason"]
+
+                            delta = choice.get("delta") or {}
+                            content = delta.get("content")
+                            if isinstance(content, str):
+                                assistant_parts.append(content)
+
+                        yield f"data: {json.dumps(chunk, ensure_ascii=False)}\n\n"
+
+                    complete = (
+                        saw_done
+                        and finish_reason in ("stop", "length")
+                        and not provider_error
+                    )
+
+                    if complete and finish_reason == "length":
+                        final_status = "truncated"
+                    elif complete:
+                        final_status = "success"
+                    else:
+                        final_status = "interrupted"
+
                     try:
-                        chunk = json.loads(raw)
-                    except json.JSONDecodeError:
-                        continue
-
-                    if chunk.get("usage"):
-                        usage_data = chunk["usage"]
-                    if chunk.get("error"):
-                        provider_error = str(chunk["error"])[:500]
-                    choices = chunk.get("choices") or []
-                    if choices:
-                        choice = choices[0]
-                        if choice.get("finish_reason") is not None:
-                            finish_reason = choice["finish_reason"]
-                        delta = choice.get("delta") or {}
-                        content = delta.get("content")
-                        if isinstance(content, str):
-                            assistant_parts.append(content)
-                    # Forward provider chunk without changing OpenAI-compatible shape.
-                    yield f"data: {json.dumps(chunk, ensure_ascii=False)}\n\n"
-
-                complete = saw_done and finish_reason in ("stop", "length") and not provider_error
-                if complete and finish_reason == "length":
-                    final_status = "truncated"
-                elif complete:
-                    final_status = "success"
-                else:
-                    final_status = "interrupted"
-
-                settle(final_status)
-                _record_stream_attempt(
-                    request_id, model, attempt_number, final_status,
-                    provider_error or (None if complete else "Upstream stream ended before completion"),
-                )
-
-                if final_status == "success" and conversation_id and assistant_parts:
-                    try:
-                        save_message(
-                            conversation_id=conversation_id,
-                            role="assistant",
-                            content="".join(assistant_parts),
-                            model=model,
-                            request_id=request_id,
-                            metadata={
-                                "task": task,
-                                "mode": mode,
-                                "intent": classification["intent"],
-                            },
-                        )
+                        settle(final_status)
                     except Exception as db_error:
-                        print(f"CRITICAL: streamed assistant message could not be saved: {db_error}", flush=True)
+                        print(
+                            f"CRITICAL: streaming accounting failed "
+                            f"({request_id}): {db_error}",
+                            flush=True,
+                        )
+                        error_chunk = {
+                            "error": {
+                                "message": (
+                                    "The response could not be accounted for. "
+                                    "Further model calls were stopped."
+                                ),
+                                "type": "stream_accounting_error",
+                                "request_id": request_id,
+                            }
+                        }
+                        yield f"data: {json.dumps(error_chunk)}\n\n"
+                        return
 
-                if final_status == "success":
-                    # Send the terminal marker only after accounting and persistence.
-                    yield "data: [DONE]\n\n"
-                elif final_status == "truncated":
-                    error_chunk = {
-                        "error": {
-                            "message": "The model response reached its token limit.",
-                            "type": "stream_truncated",
-                            "request_id": request_id,
+                    _record_stream_attempt(
+                        request_id,
+                        model,
+                        attempt_number,
+                        final_status,
+                        provider_error or (
+                            None if complete
+                            else "Upstream stream ended before completion"
+                        ),
+                    )
+
+                    if final_status == "truncated":
+                        next_budget = min(
+                            current_budget * RETRY_TOKEN_MULTIPLIER,
+                            MAX_RETRY_COMPLETION_TOKENS,
+                        )
+
+                        can_retry = (
+                            not client_specified_budget
+                            and retry_count < MAX_SAME_MODEL_RETRIES
+                            and next_budget > current_budget
+                        )
+
+                        if can_retry:
+                            retry_payload = dict(payload)
+                            if retry_payload.get("max_completion_tokens") is not None:
+                                retry_payload["max_completion_tokens"] = next_budget
+                            else:
+                                retry_payload["max_tokens"] = next_budget
+
+                            retry_reserved_tokens = estimate_reservation_tokens(
+                                retry_payload, next_budget
+                            )
+
+                            try:
+                                retry_reservation = reserve_quota(
+                                    request_id,
+                                    model,
+                                    retry_reserved_tokens,
+                                    MIN_REMAINING_PERCENT,
+                                )
+                            except Exception as error:
+                                retry_reservation = None
+                                retry_reason = str(error)
+                            else:
+                                retry_reason = (
+                                    "Insufficient available quota for retry"
+                                )
+
+                            if retry_reservation:
+                                retry_client = httpx.AsyncClient(timeout=TIMEOUT)
+                                retry_started = time.perf_counter()
+
+                                try:
+                                    retry_upstream = await open_streaming_model(
+                                        retry_client, model, retry_payload
+                                    )
+                                except Exception as error:
+                                    elapsed_ms = int(
+                                        (time.perf_counter() - retry_started)
+                                        * 1000
+                                    )
+                                    try:
+                                        finalize_reservation(
+                                            retry_reservation["reservation_id"],
+                                            request_id,
+                                            model,
+                                            task,
+                                            {},
+                                            None,
+                                            elapsed_ms,
+                                            status="failed",
+                                        )
+                                    except Exception as db_error:
+                                        print(
+                                            "CRITICAL: retry reservation "
+                                            f"accounting failed: {db_error}",
+                                            flush=True,
+                                        )
+                                        error_type = "stream_accounting_error"
+                                        error_message = (
+                                            "The retry could not be accounted "
+                                            "for safely."
+                                        )
+                                    else:
+                                        error_type = "stream_retry_failed"
+                                        error_message = (
+                                            "The retry stream could not start: "
+                                            f"{str(error)[:250]}"
+                                        )
+
+                                    _record_stream_attempt(
+                                        request_id,
+                                        model,
+                                        attempt_number + 1,
+                                        "failed",
+                                        str(error)[:300],
+                                    )
+                                    await retry_client.aclose()
+
+                                    error_chunk = {
+                                        "error": {
+                                            "message": error_message,
+                                            "type": error_type,
+                                            "request_id": request_id,
+                                        }
+                                    }
+                                    yield f"data: {json.dumps(error_chunk)}\n\n"
+                                    return
+
+                                # The next iteration emits reset under the
+                                # retry attempt's cleanup handler.
+                                retry_count += 1
+                                attempt_number += 1
+                                current_budget = next_budget
+                                reservation = retry_reservation
+                                client = retry_client
+                                upstream = retry_upstream
+                                started = retry_started
+
+                                pending_reset_event = {
+                                    "type": "stream_reset",
+                                    "attempt": attempt_number,
+                                    "retry": retry_count,
+                                    "completion_budget": current_budget,
+                                    "model": model,
+                                }
+                                continue
+
+                            print(
+                                f"Streaming retry skipped for {model}: "
+                                f"{retry_reason}",
+                                flush=True,
+                            )
+
+                        error_chunk = {
+                            "error": {
+                                "message": (
+                                    "The model response reached its token "
+                                    "limit and no further retry was available."
+                                ),
+                                "type": "stream_truncated",
+                                "request_id": request_id,
+                            }
                         }
-                    }
-                    yield f"data: {json.dumps(error_chunk)}\n\n"
-                    yield "data: [DONE]\n\n"
-                elif provider_error:
-                    error_chunk = {
-                        "error": {
-                            "message": provider_error,
-                            "type": "upstream_stream_error",
-                            "request_id": request_id,
+                        yield f"data: {json.dumps(error_chunk)}\n\n"
+                        yield "data: [DONE]\n\n"
+                        return
+
+                    if final_status == "success":
+                        if conversation_id and assistant_parts:
+                            try:
+                                save_message(
+                                    conversation_id=conversation_id,
+                                    role="assistant",
+                                    content="".join(assistant_parts),
+                                    model=model,
+                                    request_id=request_id,
+                                    metadata={
+                                        "task": task,
+                                        "mode": mode,
+                                        "intent": classification["intent"],
+                                    },
+                                )
+                            except Exception as db_error:
+                                print(
+                                    "CRITICAL: streamed assistant message "
+                                    f"could not be saved: {db_error}",
+                                    flush=True,
+                                )
+
+                        yield "data: [DONE]\n\n"
+                        return
+
+                    if provider_error:
+                        error_chunk = {
+                            "error": {
+                                "message": provider_error,
+                                "type": "upstream_stream_error",
+                                "request_id": request_id,
+                            }
                         }
-                    }
+                    else:
+                        error_chunk = {
+                            "error": {
+                                "message": (
+                                    "The upstream stream ended before completion."
+                                ),
+                                "type": "stream_interrupted",
+                                "request_id": request_id,
+                            }
+                        }
+
                     yield f"data: {json.dumps(error_chunk)}\n\n"
-                elif not complete:
+                    return
+
+                except GeneratorExit:
+                    raise
+                except Exception as error:
+                    print(
+                        f"Streaming execution error ({request_id}): {error}",
+                        flush=True,
+                    )
+                    try:
+                        settle("interrupted")
+                    except Exception as db_error:
+                        print(
+                            "CRITICAL: interrupted stream accounting failed: "
+                            f"{db_error}",
+                            flush=True,
+                        )
+
+                    _record_stream_attempt(
+                        request_id,
+                        model,
+                        attempt_number,
+                        "interrupted",
+                        str(error)[:300],
+                    )
                     error_chunk = {
                         "error": {
-                            "message": "The upstream stream ended before completion.",
+                            "message": "The stream was interrupted.",
                             "type": "stream_interrupted",
                             "request_id": request_id,
                         }
                     }
                     yield f"data: {json.dumps(error_chunk)}\n\n"
-            except GeneratorExit:
-                raise
-            except Exception as error:
-                print(f"Streaming execution error ({request_id}): {error}", flush=True)
-                try:
-                    settle("interrupted")
-                except Exception as db_error:
-                    print(f"CRITICAL: interrupted stream accounting failed: {db_error}", flush=True)
-                _record_stream_attempt(request_id, model, attempt_number, "interrupted", str(error)[:300])
-                error_chunk = {
-                    "error": {
-                        "message": "The stream was interrupted.",
-                        "type": "stream_interrupted",
-                        "request_id": request_id,
-                    }
-                }
-                yield f"data: {json.dumps(error_chunk)}\n\n"
-            finally:
-                if not accounting_done:
-                    try:
-                        settle("interrupted")
-                        _record_stream_attempt(request_id, model, attempt_number, "interrupted", "Client disconnected or stream cancelled")
-                    except Exception as db_error:
-                        print(f"CRITICAL: streaming cleanup accounting failed: {db_error}", flush=True)
-                await upstream.aclose()
-                await client.aclose()
+                    return
+                finally:
+                    if not accounting_done:
+                        try:
+                            settle("interrupted")
+                            _record_stream_attempt(
+                                request_id,
+                                model,
+                                attempt_number,
+                                "interrupted",
+                                "Client disconnected or stream cancelled",
+                            )
+                        except Exception as db_error:
+                            print(
+                                "CRITICAL: streaming cleanup accounting "
+                                f"failed: {db_error}",
+                                flush=True,
+                            )
+
+                    await attempt_upstream.aclose()
+                    await attempt_client.aclose()
 
         return StreamingResponse(
             event_generator(),

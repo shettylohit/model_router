@@ -704,6 +704,15 @@ async function sendChatMessage() {
                 throw new Error("Invalid streaming response received from the server.");
             }
 
+            // The backend sends this event only after the retry stream
+            // has been successfully opened. Discard the previous truncated
+            // attempt so the user sees only the final answer.
+            if (chunk.type === "stream_reset") {
+                assistantContent = "";
+                assistantMessage.contentElement.textContent = "";
+                return;
+            }
+
             if (chunk.error) {
                 throw new Error(
                     chunk.error.message || "The assistant stream returned an error."
