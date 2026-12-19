@@ -44,6 +44,54 @@ function escapeHTML(value) {
     })[character]);
 }
 
+function renderMarkdownInto(element, markdown) {
+    const source = String(markdown ?? "");
+
+    const renderer = new marked.Renderer();
+
+    // Display raw HTML as escaped text instead of creating HTML elements.
+    renderer.html = (token) => escapeHTML(token.text);
+
+    const rendered = marked.parse(source, {
+        gfm: true,
+        breaks: false,
+        renderer
+    });
+
+    // Never insert unsanitized Markdown-generated HTML.
+    element.innerHTML = DOMPurify.sanitize(rendered);
+
+    element.querySelectorAll("pre code").forEach((code) => {
+        if (window.hljs) {
+            window.hljs.highlightElement(code);
+        }
+
+        const pre = code.closest("pre");
+        if (!pre || pre.querySelector(".code-copy-button")) return;
+
+        const copyButton = document.createElement("button");
+        copyButton.type = "button";
+        copyButton.className = "code-copy-button";
+        copyButton.textContent = "Copy";
+        copyButton.setAttribute("aria-label", "Copy code");
+
+        copyButton.addEventListener("click", async () => {
+            try {
+                await navigator.clipboard.writeText(code.textContent);
+                copyButton.textContent = "Copied";
+
+                setTimeout(() => {
+                    copyButton.textContent = "Copy";
+                }, 1500);
+            } catch (error) {
+                copyButton.textContent = "Copy failed";
+            }
+        });
+
+        pre.appendChild(copyButton);
+    });
+}
+
 async function apiRequest(path) {
     const response = await fetch(path, {
         method: "GET",
@@ -557,10 +605,14 @@ function renderConversationMessages(messages) {
     container.innerHTML = messages.map((message) => `
         <article class="chat-message ${message.role === "user" ? "user" : "assistant"}">
             <div class="chat-message-role">${message.role === "user" ? "You" : "Assistant"}</div>
-            <div class="chat-message-content">${escapeHTML(message.content).replace(/\n/g, "<br>")}</div>
+            <div class="chat-message-content"></div>
             ${message.model ? `<div class="chat-message-model">${escapeHTML(message.model)}</div>` : ""}
         </article>
     `).join("");
+
+    container.querySelectorAll(".chat-message-content").forEach((element, index) => {
+        renderMarkdownInto(element, messages[index].content);
+    });
 
     container.scrollTop = container.scrollHeight;
 }
@@ -589,7 +641,7 @@ function appendChatMessage(role, content = "", model = "") {
 
     const contentElement = document.createElement("div");
     contentElement.className = "chat-message-content";
-    contentElement.innerHTML = escapeHTML(content).replace(/\n/g, "<br>");
+    renderMarkdownInto(contentElement, content);
 
     article.append(roleElement, contentElement);
 
@@ -724,8 +776,10 @@ async function sendChatMessage() {
 
             if (typeof text === "string" && text.length) {
                 assistantContent += text;
-                assistantMessage.contentElement.innerHTML =
-                    escapeHTML(assistantContent).replace(/\n/g, "<br>");
+                renderMarkdownInto(
+                    assistantMessage.contentElement,
+                    assistantContent
+                );
 
                 $("chat-messages").scrollTop =
                     $("chat-messages").scrollHeight;
